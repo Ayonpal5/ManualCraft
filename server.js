@@ -944,7 +944,7 @@ app.get("/api/health", (_req, res) => res.json({
 
 app.use((error, _req, res, _next) => {
   console.error("Unhandled server error:", error);
-  res.status(500).json({ error: "Serverে অপ্রত্যাশিত lỗi হয়েছে।" });
+  res.status(500).json({ error: "Serverে অপ্রত্যাশিত সার্ভার ত্রুটি হয়েছে।" });
 });
 
 const isServerless = process.env.VERCEL === "1" || process.env.NETLIFY === "true" ||

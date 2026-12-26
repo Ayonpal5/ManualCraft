@@ -35,6 +35,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .status-message.error { color: #ad2424; }
 
 .workspace { display: grid; grid-template-columns: 280px 1fr; gap: 16px; }
+.workspace[hidden] { display: none; }
 .workspace aside, .workspace article { border: 1px solid var(--line); border-radius: 12px; background: white; }
 .workspace aside { align-self: start; padding: 14px; }
 .workspace article { min-width: 0; }
