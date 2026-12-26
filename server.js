@@ -27,6 +27,17 @@ let sharedBrowser = null;
 const scanCache = new Map();
 const screenshotCache = new Map();
 
+function getAiApiKey() {
+  if (process.env.AI_API_KEY_FILE) {
+    try {
+      return fs.readFileSync(process.env.AI_API_KEY_FILE, "utf8").trim();
+    } catch {
+      throw new Error("Server AI secret load করা যায়নি।");
+    }
+  }
+  return process.env.AI_API_KEY ? process.env.AI_API_KEY.trim() : "";
+}
+
 app.disable("x-powered-by");
 app.set("trust proxy", process.env.TRUST_PROXY === "1" ? 1 : false);
 app.use(helmet({
@@ -659,7 +670,7 @@ function localEditFallback(manual, instruction) {
 }
 
 async function requestAiPatch(manual, instruction) {
-  const apiKey = process.env.AI_API_KEY || process.env.OPENAI_API_KEY;
+  const apiKey = getAiApiKey();
   if (!apiKey) return localEditFallback(manual, instruction);
 
   const provider = (process.env.AI_PROVIDER || "openai").toLowerCase();
@@ -764,7 +775,7 @@ async function requestHeadingManual(instruction) {
     throw new Error("Heading/point structure লিখুন। যেমন: ১. Profile ২. Leave Request");
   }
 
-  const apiKey = process.env.AI_API_KEY || process.env.OPENAI_API_KEY;
+  const apiKey = getAiApiKey();
   if (apiKey) {
     const provider = (process.env.AI_PROVIDER || "openai").toLowerCase();
     const model = process.env.AI_MODEL || (provider === "anthropic" ? "claude-sonnet-4-20250514" : "gpt-4o-mini");
@@ -919,7 +930,7 @@ app.post("/api/ai-edit", async (req, res) => {
       return res.json({
         manual: generatedManual,
         summary: "Heading ও point-এর উপর ভিত্তি করে manual তৈরি হয়েছে।",
-        provider: process.env.AI_PROVIDER || (process.env.AI_API_KEY || process.env.OPENAI_API_KEY ? "configured" : "local"),
+        provider: process.env.AI_PROVIDER || (getAiApiKey() ? "configured" : "local"),
         generated: true
       });
     }
@@ -929,7 +940,7 @@ app.post("/api/ai-edit", async (req, res) => {
     res.json({
       manual: updatedManual,
       summary: cleanInstruction(result.summary) || "Manual update করা হয়েছে।",
-      provider: process.env.AI_PROVIDER || (process.env.AI_API_KEY || process.env.OPENAI_API_KEY ? "configured" : "local")
+      provider: process.env.AI_PROVIDER || (getAiApiKey() ? "configured" : "local")
     });
   } catch (error) {
     res.status(400).json({ error: error.message || "AI manual edit করা যায়নি।" });
