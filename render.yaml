@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: website-manual-generator
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production

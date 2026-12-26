@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="bn" translate="no">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="google" content="notranslate">
+    <title>ওয়েবসাইট ম্যানুয়াল সহায়ক</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body class="notranslate">
+    <main>
+      <header>
+        <h1>ওয়েবসাইট ম্যানুয়াল</h1>
+        <p>লিংক থেকে পাবলিক সাইটের নির্দেশিকা তৈরি করুন</p>
+      </header>
+
+      <label for="site-url">ওয়েবসাইটের লিংক</label>
+      <input id="site-url" type="url" placeholder="https://example.com" autocomplete="url">
+      <button id="scan-site" type="button">সাইট বিশ্লেষণ করে SOP বানান</button>
+      <p class="hint">শুধু একই ডোমেইনের সর্বোচ্চ ১২টি পাবলিক পেজ পড়বে।</p>
+
+      <label for="request">ম্যানুয়ালের উদ্দেশ্য (ঐচ্ছিক)</label>
+      <textarea id="request" rows="2" placeholder="যেমন: রিপোর্ট পেজগুলো কী কাজে লাগে"></textarea>
+      <button id="generate" type="button">শুধু এই লিংকের ম্যানুয়াল</button>
+      <label for="screenshot-section">স্ক্রিনশট যোগ করুন (ঐচ্ছিক)</label>
+      <select id="screenshot-section">
+        <option value="general">সাধারণ / সামগ্রিক পেজ</option>
+      </select>
+      <input id="screenshot-caption" type="text" placeholder="স্ক্রিনশটের পরিচিতি (ঐচ্ছিক)" autocomplete="off">
+      <button id="capture-screenshot" type="button" class="secondary">সক্রিয় tab-এর screenshot যোগ করুন</button>
+      <p id="status" role="status" aria-live="polite"></p>
+
+      <section id="result-section" hidden>
+        <div class="result-heading">
+          <h2>তৈরি করা ম্যানুয়াল</h2>
+          <div class="actions">
+            <button id="copy" class="secondary" type="button">কপি</button>
+            <button id="save" class="secondary" type="button">.md ডাউনলোড</button>
+            <button id="save-doc" class="secondary" type="button">Word .doc</button>
+            <button id="save-pdf" class="secondary" type="button">PDF</button>
+          </div>
+        </div>
+        <pre id="result"></pre>
+      </section>
+
+      <footer>একবার সব HTTP/HTTPS সাইটে read access অনুমোদন করলে আর tab পাল্টাতে হবে না। Scan শুধু public page পড়ে; login cookie পাঠায় না, button চাপা বা form জমা দেয় না। PDF-এ print dialog থেকে “Save as PDF” বেছে নিন।</footer>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,29 @@
+{
+  "name": "website-manual-generator",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Public website manual and SOP generator",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "check": "node --check server.js && node --check public/app.js && node --check api/index.js && node --check netlify/functions/api.js",
+    "production": "NODE_ENV=production node server.js"
+  },
+  "dependencies": {
+    "@sparticuz/chromium": "^158.0.1",
+    "cheerio": "^1.1.2",
+    "compression": "^1.8.2",
+    "docx": "^9.5.1",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "pdfkit": "^0.17.2",
+    "puppeteer": "^26.3.0",
+    "puppeteer-core": "^26.3.0",
+    "serverless-http": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

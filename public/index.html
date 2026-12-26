@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Website Manual & SOP Generator</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">PUBLIC DOCUMENTATION TOOL</p>
+        <h1>যেকোনো Website-এর Manual বা SOP বানান</h1>
+      </div>
+      <span class="status" id="service-status">Ready</span>
+    </header>
+
+    <section class="panel">
+      <label for="url">ওয়েবসাইটের সম্পূর্ণ URL</label>
+      <div class="row">
+        <input id="url" type="url" placeholder="https://example.com" autocomplete="url">
+        <button id="generate" type="button">Manual Generate করুন</button>
+      </div>
+      <div class="row options">
+        <label for="purpose">অধ্যায়/উদ্দেশ্য (ঐচ্ছিক)</label>
+        <input id="purpose" type="text" placeholder="যেমন: নতুন স্টাফ onboarding manual">
+      </div>
+    </section>
+
+    <p id="status" class="status-message" role="status" aria-live="polite"></p>
+
+    <section id="workspace" class="workspace" hidden>
+      <aside>
+        <h2>Content Sections</h2>
+        <div id="section-list"></div>
+        <button id="auto-screenshot" class="secondary" type="button">সব section-এর Public screenshot তৈরি করুন</button>
+        <section class="ai-editor" aria-label="AI manual editor">
+          <h2>AI Content Editor</h2>
+          <p>Heading/point দিয়ে manual বানান অথবা add, edit, remove করতে বলুন।</p>
+          <div id="ai-chat" class="ai-chat" role="log" aria-live="polite"></div>
+          <textarea id="ai-input" rows="3" placeholder="Heading-only example: ১. Daily Attendance&#10;২. Personal Profile&#10;৩. Leave Request"></textarea>
+          <div class="ai-actions">
+            <button id="ai-send" type="button">AI দিয়ে পরিবর্তন</button>
+            <button id="ai-undo" class="secondary" type="button" disabled>Undo</button>
+          </div>
+        </section>
+      </aside>
+      <article>
+        <div class="toolbar">
+          <h2 id="document-title">Generated Manual</h2>
+          <div class="actions">
+            <button id="copy" class="secondary" type="button">কপি</button>
+            <button id="download-md" class="secondary" type="button">Markdown</button>
+            <button id="download-docx" type="button">Word .docx</button>
+            <button id="download-pdf" type="button">PDF</button>
+          </div>
+        </div>
+        <div id="document" class="document"></div>
+      </article>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

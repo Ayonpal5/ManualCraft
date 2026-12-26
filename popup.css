@@ -1,0 +1,187 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  width: 420px;
+  margin: 0;
+  color: #172033;
+  background: #f5f7fb;
+  font: 14px/1.55 "Nirmala UI", "Segoe UI", sans-serif;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+main {
+  padding: 18px;
+}
+
+header {
+  margin-bottom: 16px;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 20px;
+}
+
+header p,
+footer {
+  color: #58657a;
+}
+
+label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+input[type="url"] {
+  min-width: 0;
+  width: 100%;
+  padding: 9px;
+  border: 1px solid #cbd3df;
+  border-radius: 6px;
+  font: inherit;
+}
+
+input[type="text"] {
+  min-width: 0;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 9px;
+  border: 1px solid #cbd3df;
+  border-radius: 6px;
+  font: inherit;
+}
+
+textarea {
+  display: block;
+  width: 100%;
+  min-height: 60px;
+  margin-bottom: 10px;
+  padding: 9px;
+  resize: vertical;
+  border: 1px solid #cbd3df;
+  border-radius: 6px;
+  font: inherit;
+}
+
+select {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 9px;
+  border: 1px solid #cbd3df;
+  border-radius: 6px;
+  font: inherit;
+}
+
+button {
+  padding: 9px 12px;
+  color: white;
+  background: #1459c7;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+button:hover {
+  background: #0e479f;
+}
+
+button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+#generate {
+  width: 100%;
+}
+
+#scan-site {
+  width: 100%;
+}
+
+#capture-screenshot {
+  width: 100%;
+  color: #174b99;
+}
+
+.hint {
+  margin: 4px 0 12px;
+  color: #58657a;
+  font-size: 12px;
+}
+
+#status {
+  min-height: 22px;
+  margin-top: 8px;
+  color: #40516a;
+}
+
+#status.error {
+  color: #a32121;
+}
+
+#result-section {
+  margin-top: 12px;
+}
+
+.result-heading {
+  display: block;
+}
+
+.result-heading h2 {
+  margin-bottom: 7px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.actions .secondary {
+  flex: 1 1 auto;
+}
+
+h2 {
+  font-size: 16px;
+}
+
+.secondary {
+  padding: 6px 9px;
+  color: #174b99;
+  background: #e4edfc;
+  font-size: 12px;
+}
+
+.secondary:hover {
+  background: #d3e1f8;
+}
+
+pre {
+  max-height: 360px;
+  margin: 10px 0 0;
+  padding: 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: white;
+  border: 1px solid #dce2eb;
+  border-radius: 6px;
+  font: 13px/1.6 "Nirmala UI", "Segoe UI", sans-serif;
+}
+
+footer {
+  margin-top: 14px;
+  font-size: 12px;
+}
