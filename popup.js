@@ -3,6 +3,7 @@ const MAX_PAGE_BYTES = 2000000;
 const REQUEST_TIMEOUT_MS = 3000;
 const generateButton = document.getElementById("generate");
 const scanButton = document.getElementById("scan-site");
+const resumeScanButton = document.getElementById("resume-scan");
 const status = document.getElementById("status");
 const resultSection = document.getElementById("result-section");
 const result = document.getElementById("result");
@@ -13,6 +14,9 @@ let wamsMode = false;
 const wamsScreenshots = {};
 let currentScan = null;
 const screenshots = [];
+const PENDING_LOGIN_KEY = "pendingLoginScan";
+let pendingLoginScan = null;
+let pendingLoginReady;
 
 function clearPreviousResult() {
   resultSection.hidden = true;
@@ -26,9 +30,13 @@ function clearPreviousResult() {
 
 scanButton.addEventListener("click", async () => {
   try {
+    await pendingLoginReady;
     clearPreviousResult();
     setBusy(true, "Chrome-এর page পড়া হচ্ছে…");
-    const scan = await scanSite(parsePublicUrl(siteUrlInput.value));
+    const startUrl = parsePublicUrl(siteUrlInput.value);
+    await clearPendingIfDifferent(startUrl.href);
+    const scan = await scanSite(startUrl);
+    await clearPendingLoginScan();
     screenshots.splice(0);
     Object.keys(wamsScreenshots).forEach((key) => delete wamsScreenshots[key]);
     currentScan = scan;
@@ -47,7 +55,7 @@ scanButton.addEventListener("click", async () => {
       : "";
     setStatus(`${scan.pages.length}টি পেজ পড়া হয়েছে।${unavailableMessage}`, scan.unavailable.length > 0);
   } catch (error) {
-    setStatus(error.message || "সাইট বিশ্লেষণ করা যায়নি।", true);
+    await handleScanFailure(error, "all");
   } finally {
     setBusy(false);
   }
@@ -55,9 +63,13 @@ scanButton.addEventListener("click", async () => {
 
 generateButton.addEventListener("click", async () => {
   try {
+    await pendingLoginReady;
     clearPreviousResult();
     setBusy(true, "পেজ পড়া হচ্ছে…");
-    const scan = await scanSite(parsePublicUrl(siteUrlInput.value), 1);
+    const startUrl = parsePublicUrl(siteUrlInput.value);
+    await clearPendingIfDifferent(startUrl.href);
+    const scan = await scanSite(startUrl, 1);
+    await clearPendingLoginScan();
     screenshots.splice(0);
     Object.keys(wamsScreenshots).forEach((key) => delete wamsScreenshots[key]);
     currentScan = scan;
@@ -73,10 +85,23 @@ generateButton.addEventListener("click", async () => {
     resultSection.hidden = false;
     setStatus("এই লিংকের ম্যানুয়াল তৈরি হয়েছে।");
   } catch (error) {
-    setStatus(error.message || "পেজ পড়া যায়নি।", true);
+    await handleScanFailure(error, "single");
   } finally {
     setBusy(false);
   }
+});
+
+resumeScanButton.addEventListener("click", async () => {
+  await pendingLoginReady;
+  if (!pendingLoginScan) {
+    setStatus("চালিয়ে যাওয়ার মতো কোনো pending scan নেই।", true);
+    return;
+  }
+  siteUrlInput.value = pendingLoginScan.url;
+  requestInput.value = pendingLoginScan.purpose || "";
+  resumeScanButton.hidden = true;
+  if (pendingLoginScan.mode === "single") generateButton.click();
+  else scanButton.click();
 });
 
 document.getElementById("capture-screenshot").addEventListener("click", async () => {
@@ -163,6 +188,7 @@ async function scanSite(startUrl, pageLimit) {
         }
       });
     } catch (error) {
+      if (error.code === "LOGIN_REQUIRED") throw error;
       unavailable.push({ url: nextUrl, reason: error.message || "পাবলিকভাবে পড়া যায়নি" });
     }
   }
@@ -318,15 +344,15 @@ async function capturePageInBrowserTab(url, expectedOrigin) {
     await waitForTabToLoad(tab.id);
     const loadedTab = await chrome.tabs.get(tab.id);
     if (!loadedTab.url || new URL(loadedTab.url).origin !== expectedOrigin) {
-      throw new Error("অন্য ডোমেইনে redirect হওয়ায় page পড়া হয়নি।");
+      throw loginRequiredError(url);
     }
     const page = await captureLivePage(url, tab.id);
     if (!page) throw new Error("Browser থেকে page content পড়া যায়নি।");
     if (new URL(page.url).origin !== expectedOrigin) {
-      throw new Error("অন্য ডোমেইনে redirect হওয়ায় page পড়া হয়নি।");
+      throw loginRequiredError(url);
     }
     if (page.requiresLogin) {
-      throw new Error("এই page login চাইছে। Chrome-এ site-এ login করে আবার scan করুন।");
+      throw loginRequiredError(page.url);
     }
     if (!hasSufficientPageEvidence(page)) {
       throw new Error("এই page-এ manual তৈরির মতো পড়ার উপযোগী লেখা বা UI পাওয়া যায়নি। Chrome-এ page খুলে, login দরকার হলে login করে আবার scan করুন।");
@@ -369,7 +395,7 @@ function waitForTabToLoad(tabId) {
 async function fetchPublicPage(url, expectedOrigin) {
   const livePage = await captureLivePage(url);
   if (livePage?.requiresLogin) {
-    throw new Error("এই page login চাইছে। Chrome-এ site-এ login করে আবার scan করুন।");
+    throw loginRequiredError(livePage.url);
   }
   if (hasSufficientPageEvidence(livePage)) return livePage;
 
@@ -409,7 +435,7 @@ async function fetchPublicPage(url, expectedOrigin) {
     doc.querySelectorAll("script,style,noscript,svg").forEach((element) => element.remove());
     const page = extractPage(doc, finalUrl, expectedOrigin);
     if (page.requiresLogin) {
-      throw new Error("এই page login চাইছে। Chrome-এ site-এ login করে আবার scan করুন।");
+      throw loginRequiredError(page.url);
     }
     if (!hasSufficientPageEvidence(page)) {
       const rendered = await capturePageInBrowserTab(url, expectedOrigin);
@@ -916,9 +942,111 @@ function openUserTab(url) {
   return openedTab;
 }
 
+function loginRequiredError(url) {
+  const error = new Error("এই page login চাইছে। Chrome tab-এ sign in করে manual scan আবার চালান।");
+  error.code = "LOGIN_REQUIRED";
+  error.url = String(url || "");
+  return error;
+}
+
+async function handleScanFailure(error, mode) {
+  if (error.code !== "LOGIN_REQUIRED") {
+    resumeScanButton.hidden = !pendingLoginScan;
+    setStatus(error.message || "পেজ পড়া যায়নি।", true);
+    return;
+  }
+
+  try {
+    const startUrl = parsePublicUrl(siteUrlInput.value);
+    await beginLoginFlow(error, mode, startUrl);
+  } catch (openError) {
+    resumeScanButton.hidden = !pendingLoginScan;
+    setStatus(`Login tab খোলা যায়নি: ${openError.message || "অজানা browser error"}`, true);
+  }
+}
+
+async function beginLoginFlow(error, mode, startUrl) {
+  if (!chrome.storage.session) {
+    throw new Error("Login-এর পর scan চালাতে Chrome extension storage.session দরকার। Chrome update করে আবার চেষ্টা করুন।");
+  }
+
+  let loginUrl = startUrl;
+  try {
+    const candidate = new URL(error.url);
+    if (candidate.origin === startUrl.origin) loginUrl = candidate;
+  } catch {
+    loginUrl = startUrl;
+  }
+
+  const pending = pendingLoginScan?.url === startUrl.href
+    ? { ...pendingLoginScan, mode, purpose: requestInput.value.trim() }
+    : { url: startUrl.href, mode, purpose: requestInput.value.trim() };
+  await chrome.storage.session.set({ [PENDING_LOGIN_KEY]: pending });
+  pendingLoginScan = pending;
+  resumeScanButton.hidden = false;
+
+  let loginTab;
+  if (pending.loginTabId) {
+    try {
+      loginTab = await chrome.tabs.get(pending.loginTabId);
+    } catch (tabError) {
+      if (!/No tab with id/i.test(tabError.message || "")) throw tabError;
+    }
+  }
+  if (loginTab?.id) {
+    loginTab = await chrome.tabs.update(loginTab.id, { url: loginUrl.href, active: true });
+  } else {
+    loginTab = await chrome.tabs.create({ url: loginUrl.href, active: true });
+  }
+  if (!loginTab?.id) throw new Error("Login site খোলার জন্য নতুন Chrome tab তৈরি হয়নি।");
+
+  pending.loginTabId = loginTab.id;
+  await chrome.storage.session.set({ [PENDING_LOGIN_KEY]: pending });
+  setStatus("নতুন tab-এ site-এর login/MFA/CAPTCHA শেষ করুন। তারপর ManualCraft extension খুলে “Login-এর পর scan চালান” চাপুন।");
+}
+
+async function restorePendingLoginScan() {
+  if (!chrome.storage.session) return;
+  try {
+    const stored = await chrome.storage.session.get(PENDING_LOGIN_KEY);
+    const pending = stored[PENDING_LOGIN_KEY];
+    if (!pending) {
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (activeTab?.url?.startsWith("http")) {
+        const activeUrl = new URL(activeTab.url);
+        if (!activeUrl.username && !activeUrl.password && !isAuthenticationPath(activeUrl.pathname)) {
+          siteUrlInput.value = activeUrl.href;
+        }
+      }
+      return;
+    }
+    if (typeof pending.url !== "string" || !["all", "single"].includes(pending.mode)) {
+      throw new Error("আগের scan-এর login তথ্য সঠিক নয়। নতুন URL দিয়ে scan শুরু করুন।");
+    }
+    pendingLoginScan = pending;
+    siteUrlInput.value = pending.url;
+    requestInput.value = pending.purpose || "";
+    resumeScanButton.hidden = false;
+    setStatus("Login tab-এ sign in সম্পন্ন করুন। তারপর এই extension খুলে “Login-এর পর scan চালান” চাপুন।");
+  } catch (error) {
+    setStatus(`আগের login scan খোলা যায়নি: ${error.message || "storage error"}`, true);
+  }
+}
+
+async function clearPendingLoginScan() {
+  if (chrome.storage.session) await chrome.storage.session.remove(PENDING_LOGIN_KEY);
+  pendingLoginScan = null;
+  resumeScanButton.hidden = true;
+}
+
+async function clearPendingIfDifferent(url) {
+  if (pendingLoginScan && pendingLoginScan.url !== url) await clearPendingLoginScan();
+}
+
 function setBusy(isBusy, message) {
   scanButton.disabled = isBusy;
   generateButton.disabled = isBusy;
+  resumeScanButton.disabled = isBusy;
   document.getElementById("capture-screenshot").disabled = isBusy;
   if (message) setStatus(message);
 }
@@ -927,3 +1055,5 @@ function setStatus(message, isError) {
   status.classList.toggle("error", Boolean(isError));
   status.textContent = message;
 }
+
+pendingLoginReady = restorePendingLoginScan();

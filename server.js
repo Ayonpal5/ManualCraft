@@ -6,6 +6,7 @@ const dns = require("dns").promises;
 const net = require("net");
 const path = require("path");
 const fs = require("fs");
+const { zipSync } = require("fflate");
 const cheerio = require("cheerio");
 const PDFDocument = require("pdfkit");
 const {
@@ -23,6 +24,15 @@ const PORT = process.env.PORT || 3000;
 const PAGE_LIMIT = 12;
 const MAX_BYTES = 2_000_000;
 const MAX_EXPORT_SCREENSHOTS = 100;
+const EXTENSION_PACKAGE_FILES = [
+  "manifest.json",
+  "popup.html",
+  "popup.css",
+  "popup.js",
+  "preview.html",
+  "preview.css",
+  "preview.js"
+];
 let sharedBrowser = null;
 const scanCache = new Map();
 const screenshotCache = new Map();
@@ -67,6 +77,23 @@ const apiLimiter = rateLimit({
   message: { error: "অনেক বেশি request হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।" }
 });
 app.use("/api/", apiLimiter);
+
+app.get("/api/extension/download", (_req, res) => {
+  try {
+    const files = Object.fromEntries(EXTENSION_PACKAGE_FILES.map((name) => [
+      name,
+      fs.readFileSync(path.join(__dirname, name))
+    ]));
+    const archive = Buffer.from(zipSync(files));
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", 'attachment; filename="manualcraft-chrome-extension.zip"');
+    res.setHeader("Cache-Control", "no-store");
+    res.send(archive);
+  } catch (error) {
+    console.error("Chrome extension packaging failed:", error);
+    res.status(500).json({ error: "Chrome extension download তৈরি করা যায়নি।" });
+  }
+});
 
 function isPrivateAddress(address) {
   if (net.isIPv4(address)) {

@@ -37,7 +37,24 @@
       </div>
     </section>
 
+    <section class="extension-card" aria-labelledby="extension-card-title">
+      <h2 id="extension-card-title">Login করা site-এর manual দরকার?</h2>
+      <p>এই web app Chrome-এর login session পড়তে পারে না। Chrome extension download করে sign-in করা page থেকে scan করুন।</p>
+      <a class="download-button" href="/api/extension/download" download>Chrome extension ZIP download</a>
+      <details>
+        <summary>Chrome-এ কীভাবে add করবেন</summary>
+        <ol>
+          <li>ZIP download করে একটি folder-এ extract করুন।</li>
+          <li>Chrome address bar-এ <code>chrome://extensions</code> খুলুন এবং Developer mode চালু করুন।</li>
+          <li><strong>Load unpacked</strong> চাপুন, তারপর extract করা folder-টি নির্বাচন করুন—যে folder-এ <code>manifest.json</code> আছে।</li>
+          <li>Extension toolbar-এ pin করুন। Login-required site খুলে sign in/MFA শেষ করে extension থেকে scan দিন।</li>
+        </ol>
+        <p>Chrome website-কে নিজে extension install করতে দেয় না। স্বয়ংক্রিয় “Add to Chrome” install-এর জন্য Chrome Web Store-এ publish করতে হবে।</p>
+      </details>
+    </section>
+
     <p id="status" class="status-message" role="status" aria-live="polite"></p>
+    <button id="open-login-site" class="secondary" type="button" hidden>Login site নতুন tab-এ খুলুন</button>
 
     <section id="workspace" class="workspace" hidden>
       <aside>

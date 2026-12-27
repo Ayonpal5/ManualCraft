@@ -2,6 +2,7 @@ const generateButton = document.getElementById("generate");
 const urlInput = document.getElementById("url");
 const purposeInput = document.getElementById("purpose");
 const status = document.getElementById("status");
+const openLoginSiteButton = document.getElementById("open-login-site");
 const workspace = document.getElementById("workspace");
 const sectionList = document.getElementById("section-list");
 const documentView = document.getElementById("document");
@@ -9,8 +10,14 @@ let scan = null;
 let manual = null;
 let markdown = "";
 let screenshots = [];
+let loginSiteUrl = "";
 
 generateButton.addEventListener("click", generate);
+openLoginSiteButton.addEventListener("click", () => {
+  if (!loginSiteUrl) return;
+  window.open(loginSiteUrl, "_blank", "noopener,noreferrer");
+  setStatus("নতুন tab-এ site-এর login/MFA শেষ করুন। তারপর ওই page থেকে ManualCraft Chrome extension খুলে scan করুন।");
+});
 
 async function generate() {
   try {
@@ -19,6 +26,8 @@ async function generate() {
     manual = null;
     markdown = "";
     screenshots = [];
+    loginSiteUrl = "";
+    openLoginSiteButton.hidden = true;
     setBusy(true, "ওয়েবসাইট public পেজ ও structure পড়া হচ্ছে…");
     const response = await fetch("/api/scan", {
       method: "POST",
@@ -56,7 +65,23 @@ async function generate() {
       setStatus(`${manualMessage} ${screenshots.length}টি screenshot যোগ হয়েছে।`);
     }
   } catch (error) {
-    setStatus(error.message || "Manual তৈরি করা যায়নি।", true);
+    const message = error.message || "Manual তৈরি করা যায়নি।";
+    if (/login/i.test(message)) {
+      let url;
+      try {
+        url = new URL(urlInput.value);
+      } catch (urlError) {
+        setStatus(`${message} Login page link খোলা যায়নি: ${urlError.message}`, true);
+        return;
+      }
+      if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
+        loginSiteUrl = url.href;
+        openLoginSiteButton.hidden = false;
+        setStatus(`${message} Chrome session এই web app ব্যবহার করতে পারে না। Login শেষ হলে target page-এর Chrome extension দিয়ে scan করুন।`, true);
+        return;
+      }
+    }
+    setStatus(message, true);
   } finally {
     setBusy(false);
   }

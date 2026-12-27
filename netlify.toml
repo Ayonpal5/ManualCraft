@@ -9,6 +9,15 @@
   directory = "netlify/functions"
   node_bundler = "esbuild"
   external_node_modules = ["@sparticuz/chromium"]
+  included_files = [
+    "manifest.json",
+    "popup.html",
+    "popup.css",
+    "popup.js",
+    "preview.html",
+    "preview.css",
+    "preview.js"
+  ]
 
 [[redirects]]
   from = "/api/*"

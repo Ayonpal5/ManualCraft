@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "ওয়েবসাইট ম্যানুয়াল সহায়ক",
   "version": "1.0.0",
+  "minimum_chrome_version": "102",
   "description": "খোলা ওয়েবপেজের গঠন দেখে বাংলায় ব্যবহার নির্দেশিকা তৈরি করুন।",
   "permissions": ["storage", "activeTab", "scripting", "tabs"],
   "host_permissions": ["http://*/*", "https://*/*"],
