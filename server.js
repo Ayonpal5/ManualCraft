@@ -24,6 +24,7 @@ const PORT = process.env.PORT || 3000;
 const PAGE_LIMIT = 12;
 const MAX_BYTES = 2_000_000;
 const MAX_EXPORT_SCREENSHOTS = 100;
+const MAX_IMAGE_BYTES = 5_000_000;
 let sharedBrowser = null;
 const scanCache = new Map();
 const screenshotCache = new Map();
@@ -118,6 +119,24 @@ async function validatePublicUrl(value) {
     throw new Error("এই hostname বা IP public নিরাপত্তা সীমার বাইরে।");
   }
   return url;
+}
+
+function hasImageSignature(buffer, contentType) {
+  if (contentType === "image/png") {
+    return buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  }
+  return contentType === "image/jpeg" &&
+    buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+}
+
+function decodeImageDataUrl(value) {
+  const match = String(value || "").match(/^data:image\/(jpeg|png);base64,([A-Za-z0-9+/]+={0,2})$/);
+  if (!match) throw new Error("Manual-এর image data সঠিক নয়।");
+  const image = Buffer.from(match[2], "base64");
+  const contentType = `image/${match[1]}`;
+  if (!image.length || image.length > MAX_IMAGE_BYTES) throw new Error("Image ৫ MB সীমার বাইরে।");
+  if (!hasImageSignature(image, contentType)) throw new Error("Manual-এর image data সঠিক নয়।");
+  return { image, type: match[1] === "jpeg" ? "jpg" : "png" };
 }
 
 async function getBrowser() {
@@ -452,6 +471,56 @@ app.post("/api/screenshot", async (req, res) => {
   }
 });
 
+app.post("/api/image", async (req, res) => {
+  try {
+    const url = await validatePublicUrl(String(req.body.url || ""));
+    const timeout = AbortSignal.timeout(10000);
+    let currentUrl = url;
+    let response;
+    for (let redirects = 0; redirects <= 5; redirects += 1) {
+      response = await fetch(currentUrl.href, {
+        redirect: "manual",
+        signal: timeout,
+        headers: { Accept: "image/jpeg,image/png" }
+      });
+      if (response.status < 300 || response.status >= 400) break;
+      if (redirects === 5) throw new Error("Image URL-এ অতিরিক্ত redirect হয়েছে।");
+      const location = response.headers.get("location");
+      if (!location) throw new Error("Image redirect URL পাওয়া যায়নি।");
+      await response.body?.cancel();
+      currentUrl = await validatePublicUrl(new URL(location, currentUrl).href);
+    }
+    if (!response.ok) throw new Error(`Image download ব্যর্থ হয়েছে (HTTP ${response.status})।`);
+    const contentType = (response.headers.get("content-type") || "").split(";")[0].toLowerCase();
+    if (!["image/jpeg", "image/png"].includes(contentType)) {
+      throw new Error("শুধু JPEG বা PNG image URL ব্যবহার করুন।");
+    }
+    const contentLength = Number(response.headers.get("content-length") || 0);
+    if (contentLength > MAX_IMAGE_BYTES) throw new Error("Image ৫ MB সীমার বাইরে।");
+    if (!response.body) throw new Error("Image data পাওয়া যায়নি।");
+
+    const reader = response.body.getReader();
+    const chunks = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_IMAGE_BYTES) {
+        await reader.cancel();
+        throw new Error("Image ৫ MB সীমার বাইরে।");
+      }
+      chunks.push(Buffer.from(value));
+    }
+    const image = Buffer.concat(chunks, size);
+    if (!hasImageSignature(image, contentType)) throw new Error("Image data বা file type সঠিক নয়।");
+    const dataUrl = `data:${contentType};base64,${image.toString("base64")}`;
+    res.json({ dataUrl });
+  } catch (error) {
+    res.status(400).json({ error: error.message || "Image যোগ করা যায়নি।" });
+  }
+});
+
 function escapeHtml(value) {
   return String(value || "").replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
@@ -674,13 +743,13 @@ function redactPageUrls(value) {
 }
 
 function sectionHtml(section, screenshots) {
-  const shot = screenshots.find((item) => item.section === section.id);
+  const shots = screenshots.filter((item) => item.section === section.id);
   return `<section id="${escapeHtml(section.id)}"><h2>${escapeHtml(section.title)}</h2>
     ${section.url ? `<p><a href="${escapeHtml(section.url)}">${escapeHtml(section.url)}</a></p>` : ""}
     ${section.summary ? `<p>${escapeHtml(section.summary)}</p>` : ""}
     <ol>${section.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
     ${section.example ? `<p><strong>উদাহরণ:</strong> ${escapeHtml(section.example)}</p>` : ""}
-    ${shot ? `<figure class="screenshot"><img src="${escapeHtml(shot.dataUrl)}" alt="${escapeHtml(shot.caption || section.title)}"><figcaption>${escapeHtml(shot.caption || "Captured screenshot")}</figcaption></figure>` : ""}
+    ${shots.map((shot) => `<figure class="screenshot"><img src="${escapeHtml(shot.dataUrl)}" alt="${escapeHtml(shot.caption || section.title)}"><figcaption>${escapeHtml(shot.caption || "Captured screenshot")}</figcaption></figure>`).join("")}
     </section>`;
 }
 
@@ -699,7 +768,7 @@ app.post("/api/export/docx", async (req, res) => {
     const screenshots = Array.isArray(req.body.screenshots) ? req.body.screenshots : [];
     if (!manual?.title || !Array.isArray(manual.sections)) throw new Error("Manual data নেই।");
     if (manual.sections.length > 200) throw new Error("Manual-এর section সংখ্যা সীমা ছাড়িয়েছে।");
-    if (screenshots.length > MAX_EXPORT_SCREENSHOTS) throw new Error("Screenshot সংখ্যা সীমা ছাড়িয়েছে।");
+    if (screenshots.length > MAX_EXPORT_SCREENSHOTS) throw new Error("Image সংখ্যা সীমা ছাড়িয়েছে।");
     const children = [
       new Paragraph({ text: manual.title, heading: HeadingLevel.TITLE, alignment: AlignmentType.CENTER }),
       new Paragraph({ text: manual.subtitle || "", alignment: AlignmentType.CENTER }),
@@ -715,13 +784,16 @@ app.post("/api/export/docx", async (req, res) => {
         children.push(new Paragraph({ text: `${index + 1}. ${step}`, style: "ListNumber" }));
       });
       if (section.example) children.push(new Paragraph({ text: `উদাহরণ: ${section.example}` }));
-      const shot = screenshots.find((item) => item.section === section.id);
-      if (shot?.dataUrl?.startsWith("data:image/")) {
-        const base64 = shot.dataUrl.split(",")[1];
-        const image = Buffer.from(base64, "base64");
+      const sectionImages = screenshots.filter((item) => item.section === section.id);
+      for (const shot of sectionImages) {
+        const { image, type } = decodeImageDataUrl(shot.dataUrl);
         children.push(new Paragraph({
           alignment: AlignmentType.CENTER,
-          children: [new ImageRun({ data: image, transformation: { width: 560, height: 315 }, type: "jpg" })]
+          children: [new ImageRun({
+            data: image,
+            transformation: { width: 560, height: 315 },
+            type
+          })]
         }));
         if (shot.caption) children.push(new Paragraph({ text: shot.caption, alignment: AlignmentType.CENTER }));
       }
@@ -749,7 +821,13 @@ app.post("/api/export/pdf", async (req, res) => {
     const screenshots = Array.isArray(req.body.screenshots) ? req.body.screenshots : [];
     if (!manual?.title || !Array.isArray(manual.sections)) throw new Error("Manual data নেই।");
     if (manual.sections.length > 200) throw new Error("Manual-এর section সংখ্যা সীমা ছাড়িয়েছে।");
-    if (screenshots.length > MAX_EXPORT_SCREENSHOTS) throw new Error("Screenshot সংখ্যা সীমা ছাড়িয়েছে।");
+    if (screenshots.length > MAX_EXPORT_SCREENSHOTS) throw new Error("Image সংখ্যা সীমা ছাড়িয়েছে।");
+    const imageBuffers = new Map();
+    for (const shot of screenshots) {
+      if (manual.sections.some((section) => section.id === shot.section)) {
+        imageBuffers.set(shot, decodeImageDataUrl(shot.dataUrl).image);
+      }
+    }
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", 'attachment; filename="website-manual.pdf"');
@@ -774,14 +852,12 @@ app.post("/api/export/pdf", async (req, res) => {
       section.steps.forEach((step, index) => pdf.text(`${index + 1}. ${step}`, { indent: 12 }));
       if (section.example) pdf.moveDown(0.4).text(`উদাহরণ: ${section.example}`);
 
-      const shot = screenshots.find((item) => item.section === section.id);
-      if (shot?.dataUrl?.startsWith("data:image/jpeg")) {
-        try {
-          const image = Buffer.from(shot.dataUrl.split(",")[1], "base64");
-          pdf.moveDown();
-          pdf.image(image, { fit: [495, 280], align: "center" });
-          if (shot.caption) pdf.moveDown(0.3).fontSize(9).text(shot.caption, { align: "center" });
-        } catch {}
+      const sectionImages = screenshots.filter((item) => item.section === section.id);
+      for (const shot of sectionImages) {
+        const image = imageBuffers.get(shot);
+        pdf.moveDown();
+        pdf.image(image, { fit: [495, 280], align: "center" });
+        if (shot.caption) pdf.moveDown(0.3).fontSize(9).text(shot.caption, { align: "center" });
       }
     }
     pdf.end();
@@ -856,37 +932,156 @@ function cleanInstruction(value) {
     .slice(0, 4000);
 }
 
-function localEditFallback(manual, instruction) {
-  const text = instruction.toLowerCase();
-  const sectionMatch = instruction.match(/(?:section|ধাপ|topic|অধ্যায়)\s*(?:নম্বর)?\s*(\d+)/i);
-  const sectionIndex = sectionMatch ? Number(sectionMatch[1]) - 1 : 0;
-  const section = manual.sections[sectionIndex];
-  if (!section) return { patch: null, summary: "সংশ্লিষ্ট section পাওয়া যায়নি।" };
+function onlySectionEdit(manual, instruction) {
+  const keepOnlyRequest = /\b(?:keep|retain|show)\s+only\b|\bonly\s+(?:keep|retain|show)\b|শুধু.*(?:রাখ|বাকি.*বাদ)/i.test(instruction);
+  const createOnlyManual = /(?:\b(?:manual|sop|guide)\b.{0,50}\b(?:make|create|generate|banai|banao)\b|\b(?:make|create|generate|banai|banao)\b.{0,50}\b(?:manual|sop|guide)\b|(?:ম্যানুয়াল|ম্যানুয়াল|সপ).{0,50}(?:বানাও|বানাই|তৈরি)|(?:বানাও|বানাই|তৈরি).{0,50}(?:ম্যানুয়াল|ম্যানুয়াল|সপ))/i.test(instruction);
+  if (!keepOnlyRequest && !createOnlyManual) return null;
 
-  const stepMatch = instruction.match(/(?:step|ধাপ)\s*(\d+)/i);
-  const stepIndex = stepMatch ? Number(stepMatch[1]) - 1 : null;
+  const match = instruction.match(/(?:\b(?:only|just|sudhu|sudu)\b|শুধু)\s+(?:(?:the|keep|retain|show)\s+)?(.+?)\s+(?:section|সেকশন|অধ্যায়|অধ্যায়)/i);
+  if (!match) return null;
 
-  if (/remove|delete|মুছে|মুছে দিন|বাতিল|remove section|section.*মুছ/.test(text) && !stepMatch) {
+  const ignoredWords = new Set(["a", "an", "the", "section", "এর", "সেকশন"]);
+  const requestedWords = (match[1].toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])
+    .filter((word) => !ignoredWords.has(word));
+  if (!requestedWords.length) return null;
+
+  const matchingSections = manual.sections.filter((section) => {
+    const titleWords = new Set(String(section.title).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+    return requestedWords.every((word) => titleWords.has(word));
+  });
+  if (matchingSections.length !== 1) return null;
+
+  const section = matchingSections[0];
+  return {
+    patch: { action: "retain_section", sectionId: section.id },
+    summary: `শুধু ${section.title} section রাখা হয়েছে।`
+  };
+}
+
+function instructionSection(manual, instruction) {
+  const numberMatch = instruction.match(/(?:section|সেকশন|অধ্যায়|অধ্যায়)\s*(?:number|no\.?|নম্বর)?\s*([0-9০-৯]+)/i);
+  if (numberMatch) {
+    const number = Number(numberMatch[1].replace(/[০-৯]/g, (digit) => String("০১২৩৪৫৬৭৮৯".indexOf(digit))));
+    return manual.sections.find((section) => new RegExp(`^\\s*${number}[.)]`).test(section.title)) ||
+      manual.sections[number - 1] || null;
+  }
+
+  const ignoredWords = new Set(["a", "an", "the", "section", "সেকশন", "অধ্যায়", "অধ্যায়", "er", "e", "এর", "এ", "তে"]);
+  const instructionWords = new Set((instruction.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])
+    .filter((word) => !ignoredWords.has(word)));
+  const ranked = manual.sections.map((section) => {
+    const titleWords = (String(section.title).toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])
+      .filter((word) => !ignoredWords.has(word) && !/^\d+$/.test(word));
+    return { section, score: titleWords.filter((word) => instructionWords.has(word)).length };
+  }).filter((item) => item.score > 0);
+  if (!ranked.length) return manual.sections.length === 1 ? manual.sections[0] : null;
+  const highestScore = Math.max(...ranked.map((item) => item.score));
+  const matches = ranked.filter((item) => item.score === highestScore);
+  return matches.length === 1 ? matches[0].section : null;
+}
+
+function localImageEdit(manual, instruction, images, hasUpload) {
+  const isImageRequest = /image|picture|photo|screenshot|ছবি|স্ক্রিনশট|pic/i.test(instruction);
+  const addIntent = /\b(add|insert|attach|include|put|upload)\b|যোগ|দাও|রাখ|সংযুক্ত|ঢোকাও/i.test(instruction);
+  const removeIntent = /\b(remove|delete|erase|drop)\b|বাদ|মুছে|সরাও|অপসারণ/i.test(instruction);
+  if (!isImageRequest && !(hasUpload && addIntent)) return null;
+
+  const section = instructionSection(manual, instruction);
+  if (!section) return { error: "কোন section-এ image edit করবেন তা section-এর নাম বা নম্বরসহ লিখুন।" };
+
+  if (removeIntent) {
+    const sectionImages = images.filter((image) => image.section === section.id);
+    let image = sectionImages.length === 1 ? sectionImages[0] : null;
+    if (!image && sectionImages.length > 1) {
+      const ignored = new Set(["image", "picture", "photo", "screenshot", "ছবি", "স্ক্রিনশট"]);
+      const instructionWords = new Set((instruction.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])
+        .filter((word) => !ignored.has(word)));
+      const ranked = sectionImages.map((item) => ({
+        image: item,
+        score: (String(item.caption || "").toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])
+          .filter((word) => !ignored.has(word) && instructionWords.has(word)).length
+      })).filter((item) => item.score > 0);
+      if (ranked.length) {
+        const highestScore = Math.max(...ranked.map((item) => item.score));
+        const matches = ranked.filter((item) => item.score === highestScore);
+        if (matches.length === 1) image = matches[0].image;
+      }
+    }
+    if (!image) {
+      return { error: sectionImages.length
+        ? "একাধিক image আছে; যে image-টি বাদ দেবেন তার caption উল্লেখ করুন।"
+        : "এই section-এ কোনো image নেই।" };
+    }
     return {
-      patch: { action: "remove_section", sectionId: section.id },
-      summary: `${section.title} section removed।`
+      patch: { action: "remove_image", sectionId: section.id, imageId: image.id },
+      summary: `${section.title} থেকে image সরানো হয়েছে।`
     };
   }
-  if (/add section|নতুন section|নতুন অধ্যায়|add a section|section যোগ/.test(text)) {
-    const title = instruction.replace(/.*(?:add section|নতুন section|নতুন অধ্যায়|section যোগ)[,:]?\s*/i, "").trim().slice(0, 300);
+  if (!addIntent && !hasUpload) return null;
+
+  const url = instruction.match(/https?:\/\/[^\s<>"')\]]+/i)?.[0]?.replace(/[.,!?;]+$/, "");
+  if (hasUpload) {
+    return {
+      patch: { action: "add_image", sectionId: section.id, imageSource: "upload", caption: section.title },
+      summary: `${section.title}-এ upload করা image যোগ হয়েছে।`
+    };
+  }
+  if (url) {
+    return {
+      patch: { action: "add_image", sectionId: section.id, imageSource: "url", imageUrl: url, caption: section.title },
+      summary: `${section.title}-এ image URL যোগ হয়েছে।`
+    };
+  }
+  if (section.url) {
+    return {
+      patch: { action: "add_image", sectionId: section.id, imageSource: "screenshot", caption: `${section.title} — Screenshot` },
+      summary: `${section.title}-এর webpage screenshot যোগ হয়েছে।`
+    };
+  }
+  return { error: "এই section-এ screenshot যোগ করতে আগে একটি public webpage URL দিন, অথবা ছবি upload/image URL দিন।" };
+}
+
+function localEditFallback(manual, instruction, images, hasUpload) {
+  const imageEdit = localImageEdit(manual, instruction, images, hasUpload);
+  if (imageEdit) return imageEdit;
+
+  const text = instruction.toLowerCase();
+  if (/add section|নতুন section|নতুন অধ্যায়|নতুন অধ্যায়|add a section|section যোগ/.test(text)) {
+    const title = instruction.replace(/.*(?:add section|নতুন section|নতুন অধ্যায়|নতুন অধ্যায়|section যোগ)[,:]?\s*/i, "").trim().slice(0, 300);
     return {
       patch: { action: "add_section", section: { title: title || "নতুন Section", steps: ["প্রয়োজনীয় ধাপ যোগ করুন।"], example: "" } },
       summary: "নতুন section যোগ করা হয়েছে।"
     };
   }
-  if (/add step|ধাপ যোগ|new step|নতুন ধাপ/.test(text)) {
-    const step = instruction.replace(/.*(?:add step|ধাপ যোগ|new step|নতুন ধাপ)[,:]?\s*/i, "").trim();
+
+  const section = instructionSection(manual, instruction);
+  if (!section) return { patch: null, summary: "কোন section edit করবেন তার নাম বা নম্বরসহ নির্দেশ দিন।" };
+  const stepMatch = instruction.match(/(?:step|line|ধাপ|লাইন)\s*(?:number|no\.?|নম্বর)?\s*([0-9০-৯]+)/i);
+  const stepIndex = stepMatch
+    ? Number(stepMatch[1].replace(/[০-৯]/g, (digit) => String("০১২৩৪৫৬৭৮৯".indexOf(digit)))) - 1
+    : null;
+  const quotedText = instruction.match(/["“](.+)["”]/)?.[1];
+
+  if (/(?:remove|delete)\s+(?:the\s+)?section|section.*(?:remove|delete|মুছ|বাদ)|সেকশন.*(?:মুছ|বাদ)/.test(text) && stepIndex === null) {
     return {
-      patch: { action: "add_step", sectionId: section.id, text: step || "নতুন ধাপ" },
+      patch: { action: "remove_section", sectionId: section.id },
+      summary: `${section.title} section removed।`
+    };
+  }
+  if (/add step|step add|add line|line add|new step|new line|insert line|ধাপ যোগ|নতুন ধাপ|নতুন লাইন|লাইন যোগ/.test(text)) {
+    const step = instruction.match(/[:：]\s*(.+)$/)?.[1] ||
+      quotedText ||
+      instruction.replace(/.*(?:add step|step add|add line|line add|new step|new line|insert line|ধাপ যোগ|নতুন ধাপ|নতুন লাইন|লাইন যোগ)[,:：]?\s*/i, "").trim();
+    const afterLine = instruction.match(/(?:after|পরে)\s+(?:step|line|ধাপ|লাইন)\s*([0-9০-৯]+)/i);
+    const index = afterLine
+      ? Number(afterLine[1].replace(/[০-৯]/g, (digit) => String("০১২৩৪৫৬৭৮৯".indexOf(digit))))
+      : undefined;
+    return {
+      patch: { action: "add_step", sectionId: section.id, text: step || "নতুন ধাপ", index },
       summary: "নতুন step যোগ করা হয়েছে।"
     };
   }
-  if (/remove step|ধাপ মুছ|step.*remove|ধাপ.*delete/.test(text) && stepIndex !== null) {
+  if (/remove step|remove line|delete line|ধাপ মুছ|লাইন মুছ|step.*remove|step.*delete|line.*remove|line.*delete|ধাপ.*delete|লাইন.*বাদ/.test(text) && stepIndex !== null && !quotedText) {
     return {
       patch: { action: "remove_step", sectionId: section.id, index: stepIndex },
       summary: "নির্দিষ্ট step removed।"
@@ -894,10 +1089,54 @@ function localEditFallback(manual, instruction) {
   }
   if ((/edit|change|replace|পরিবর্তন|edit করুন|পরিবর্তন করুন|দিয়ে দিন/.test(text)) && stepIndex !== null) {
     const quoted = instruction.match(/["“](.+)["”]/)?.[1];
-    const replacement = quoted || instruction.replace(/.*(?:to|into|দিয়ে|করে|হবে)\s*/i, "").trim();
+    const replacement = quoted || instruction.match(/[:：]\s*(.+)$/)?.[1] ||
+      instruction.replace(/.*(?:to|into|দিয়ে|করে|হবে)\s*/i, "").trim();
     return {
       patch: { action: "edit_step", sectionId: section.id, index: stepIndex, text: replacement || "পরিবর্তিত ধাপ" },
       summary: "নির্দিষ্ট step edit করা হয়েছে।"
+    };
+  }
+  const removeText = /remove|delete|মুছে|বাদ|সরাও/i.test(text);
+  if (removeText && quotedText) {
+    const targetField = /example|উদাহরণ/i.test(text) ? "example" : "summary";
+    if (section[targetField]?.includes(quotedText)) {
+      return {
+        patch: { action: "edit_section", sectionId: section.id, [targetField]: section[targetField].replace(quotedText, "").trim() },
+        summary: "নির্বাচিত text সরানো হয়েছে।"
+      };
+    }
+    const matchingStep = section.steps.findIndex((step) => step.includes(quotedText));
+    if (matchingStep >= 0) {
+      const updatedText = section.steps[matchingStep].replace(quotedText, "").trim();
+      return updatedText
+        ? {
+          patch: { action: "edit_step", sectionId: section.id, index: matchingStep, text: updatedText },
+          summary: "নির্বাচিত text সরানো হয়েছে।"
+        }
+        : {
+          patch: { action: "remove_step", sectionId: section.id, index: matchingStep },
+          summary: "নির্বাচিত line সরানো হয়েছে।"
+        };
+    }
+    return { patch: null, summary: "নির্বাচিত text এই section-এ পাওয়া যায়নি।" };
+  }
+  const addText = /add text|text add|append text|লেখা যোগ|text যোগ|টেক্সট যোগ/i.test(text);
+  const textToAdd = quotedText || instruction.match(/[:：]\s*(.+)$/)?.[1];
+  if (addText && textToAdd) {
+    const targetField = /example|উদাহরণ/i.test(text) ? "example" : /summary|description|বিবরণ/i.test(text) ? "summary" : null;
+    if (targetField) {
+      return {
+        patch: {
+          action: "edit_section",
+          sectionId: section.id,
+          [targetField]: [section[targetField], textToAdd].filter(Boolean).join("\n")
+        },
+        summary: "Section-এ নতুন text যোগ হয়েছে।"
+      };
+    }
+    return {
+      patch: { action: "add_step", sectionId: section.id, text: textToAdd },
+      summary: "নতুন text line যোগ হয়েছে।"
     };
   }
   if (/edit section|section.*edit|অধ্যায়.*পরিবর্তন|শিরোনাম/.test(text)) {
@@ -907,12 +1146,15 @@ function localEditFallback(manual, instruction) {
       summary: "Section title update করা হয়েছে।"
     };
   }
-  return { patch: null, summary: "স্পষ্টভাবে add/edit/remove এবং section/step/ধাপ উল্লেখ করুন।" };
+  return { patch: null, summary: "কী পরিবর্তন করবেন তা section-এর নাম/নম্বরসহ লিখুন।" };
 }
 
-async function requestAiPatch(manual, instruction) {
+async function requestAiPatch(manual, instruction, images, hasUpload) {
+  const onlySectionResult = onlySectionEdit(manual, instruction);
+  if (onlySectionResult) return onlySectionResult;
+
   const apiKey = getAiApiKey();
-  if (!apiKey) return localEditFallback(manual, instruction);
+  if (!apiKey) return localEditFallback(manual, instruction, images, hasUpload);
 
   const provider = (process.env.AI_PROVIDER || "openai").toLowerCase();
   const model = process.env.AI_MODEL || (provider === "anthropic" ? "claude-sonnet-4-20250514" : "gpt-4o-mini");
@@ -920,8 +1162,15 @@ async function requestAiPatch(manual, instruction) {
     ? "https://api.anthropic.com"
     : "https://api.openai.com/v1")).replace(/\/$/, "");
   const system = `You are a safe manual editor. Return ONLY valid JSON. Schema:
-{"patch":{"action":"add_section|remove_section|edit_section|add_step|remove_step|edit_step","sectionId":string,"title":string,"text":string,"index":number,"steps":[string],"example":string},"summary":string}
-Use existing section IDs. Edit the user's manual only. Never include URLs or credentials.`;
+{"patch":{"action":"add_section|remove_section|edit_section|add_step|remove_step|edit_step|add_image|remove_image","sectionId":string,"title":string,"summary":string,"example":string,"steps":[string],"text":string,"index":number,"imageSource":"screenshot|url|upload","imageUrl":string,"imageId":string,"caption":string,"section":{"title":string,"summary":string,"example":string,"steps":[string]}},"summary":string}
+Use the existing section IDs and image IDs from the supplied data. Understand requests in the user's language. Add/remove/edit section text, descriptions, examples, and numbered lines as requested; a new line in the instructions is an add_step, and removing a line is remove_step. The optional step index is zero-based; for insertion, it is the position before which the new line belongs. For images, use add_image with imageSource "screenshot" for the section webpage, "url" only for an exact image URL supplied by the user, or "upload" only when an uploaded image is available. Use remove_image with the existing imageId. Do not invent URLs, image IDs, section IDs, credentials, or unrelated manual content. Keep changes limited to the requested section and operation.`;
+  const imageContext = images.map((image) => ({
+    id: image.id,
+    section: image.section,
+    caption: String(image.caption || "").slice(0, 200),
+    source: image.source || "screenshot"
+  }));
+  const userContent = `${instruction}\n\nUploaded image available: ${hasUpload ? "yes" : "no"}\nCurrent images JSON:\n${JSON.stringify(imageContext)}\n\nCurrent manual JSON:\n${JSON.stringify(manual).slice(0, 30000)}`;
 
   let response;
   if (provider === "anthropic") {
@@ -936,7 +1185,7 @@ Use existing section IDs. Edit the user's manual only. Never include URLs or cre
         model,
         max_tokens: 1000,
         system,
-        messages: [{ role: "user", content: `${instruction}\n\nCurrent manual JSON:\n${JSON.stringify(manual).slice(0, 30000)}` }]
+        messages: [{ role: "user", content: userContent }]
       }),
       signal: AbortSignal.timeout(30000)
     });
@@ -953,7 +1202,7 @@ Use existing section IDs. Edit the user's manual only. Never include URLs or cre
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: system },
-          { role: "user", content: `${instruction}\n\nCurrent manual JSON:\n${JSON.stringify(manual).slice(0, 30000)}` }
+          { role: "user", content: userContent }
         ]
       }),
       signal: AbortSignal.timeout(30000)
@@ -967,6 +1216,67 @@ Use existing section IDs. Edit the user's manual only. Never include URLs or cre
   const jsonMatch = String(content || "").match(/\{[\s\S]*\}/);
   if (!jsonMatch) throw new Error("AI valid JSON patch return করেনি।");
   return JSON.parse(jsonMatch[0]);
+}
+
+function validateImageUpload(value) {
+  if (!value) return false;
+  try {
+    decodeImageDataUrl(value);
+  } catch (error) {
+    if (error.message === "Manual-এর image data সঠিক নয়।") {
+      throw new Error("Upload image শুধু valid JPEG বা PNG হতে পারবে।");
+    }
+    throw new Error(error.message);
+  }
+  return true;
+}
+
+function validateImagePatch(patch, manual, images, instruction, hasUpload) {
+  const section = manual.sections.find((item) => item.id === patch.sectionId);
+  if (!section) throw new Error("Image edit-এর section পাওয়া যায়নি।");
+
+  if (patch.action === "remove_image") {
+    const image = images.find((item) => item.id === patch.imageId && item.section === section.id);
+    if (!image) throw new Error("যে image-টি বাদ দিতে বলেছেন সেটি পাওয়া যায়নি।");
+    return { action: "remove", imageId: image.id };
+  }
+
+  const imageSource = patch.imageSource;
+  if (imageSource === "upload") {
+    if (!hasUpload) throw new Error("Image যোগ করতে আগে একটি JPEG বা PNG file attach করুন।");
+    return { action: "add", imageSource, sectionId: section.id, caption: String(patch.caption || section.title).slice(0, 200) };
+  }
+  if (imageSource === "screenshot") {
+    if (!section.url) throw new Error("Screenshot যোগ করতে এই section-এ public webpage URL নেই।");
+    return { action: "add", imageSource, sectionId: section.id, url: section.url, caption: String(patch.caption || `${section.title} — Screenshot`).slice(0, 200) };
+  }
+  if (imageSource === "url") {
+    let imageUrl;
+    try {
+      imageUrl = new URL(patch.imageUrl);
+    } catch {
+      throw new Error("Image-এর public HTTP/HTTPS URL উল্লেখ করুন।");
+    }
+    if (!["http:", "https:"].includes(imageUrl.protocol) || imageUrl.username || imageUrl.password) {
+      throw new Error("শুধু public HTTP/HTTPS image URL ব্যবহার করুন।");
+    }
+    const suppliedUrls = instruction.match(/https?:\/\/[^\s<>"')\]]+/gi) || [];
+    if (!suppliedUrls.some((value) => {
+      try {
+        return new URL(value.replace(/[.,!?;]+$/, "")).href === imageUrl.href;
+      } catch {
+        return false;
+      }
+    })) throw new Error("AI নির্দেশনার বাইরে কোনো image URL যোগ করতে পারবে না।");
+    return {
+      action: "add",
+      imageSource,
+      sectionId: section.id,
+      url: imageUrl.href,
+      caption: String(patch.caption || section.title).slice(0, 200)
+    };
+  }
+  throw new Error("Image edit-এর ধরন সঠিক নয়।");
 }
 
 function splitHeadingInput(instruction) {
@@ -1117,7 +1427,7 @@ Keep the supplied headings and their order. Add useful numbered steps for each h
 function applySafePatch(manual, patch) {
   if (!patch || typeof patch !== "object") throw new Error("সঠিক edit patch পাওয়া যায়নি।");
   const action = patch.action;
-  if (!["add_section", "remove_section", "edit_section", "add_step", "remove_step", "edit_step"].includes(action)) {
+  if (!["add_section", "remove_section", "edit_section", "add_step", "remove_step", "edit_step", "retain_section"].includes(action)) {
     throw new Error("AI action অনুমোদিত নয়।");
   }
   if (action === "add_section") {
@@ -1136,6 +1446,7 @@ function applySafePatch(manual, patch) {
     const sectionIndex = manual.sections.findIndex((item) => item.id === patch.sectionId);
     if (sectionIndex < 0) throw new Error("Section পাওয়া যায়নি।");
     const section = manual.sections[sectionIndex];
+    if (action === "retain_section") manual.sections = [section];
     if (action === "remove_section") manual.sections.splice(sectionIndex, 1);
     if (action === "edit_section") {
       if (patch.title !== undefined) section.title = String(patch.title).slice(0, 300);
@@ -1145,7 +1456,9 @@ function applySafePatch(manual, patch) {
     }
     if (action === "add_step") {
       if (section.steps.length >= 100) throw new Error("প্রতি section-এর step সীমা ১০০।");
-      section.steps.push(String(patch.text || "").slice(0, 1000) || "নতুন ধাপ");
+      const index = patch.index === undefined ? section.steps.length : Number(patch.index);
+      if (!Number.isInteger(index) || index < 0 || index > section.steps.length) throw new Error("নতুন step-এর অবস্থান সঠিক নয়।");
+      section.steps.splice(index, 0, String(patch.text || "").slice(0, 1000) || "নতুন ধাপ");
     }
     if (action === "remove_step") {
       const index = Number(patch.index);
@@ -1166,6 +1479,7 @@ app.post("/api/ai-edit", async (req, res) => {
     const suppliedManual = req.body.manual;
     const instruction = cleanInstruction(req.body.instruction);
     if (!instruction) throw new Error("AI-কে কী পরিবর্তন করতে চান তা লিখুন।");
+    const hasUpload = validateImageUpload(req.body.imageUpload);
     if (!suppliedManual?.title || !Array.isArray(suppliedManual.sections)) {
       const generatedManual = await requestHeadingManual(instruction);
       return res.json({
@@ -1176,7 +1490,26 @@ app.post("/api/ai-edit", async (req, res) => {
       });
     }
     const manual = suppliedManual;
-    const result = await requestAiPatch(manual, instruction);
+    const images = Array.isArray(req.body.images)
+      ? req.body.images.slice(0, MAX_EXPORT_SCREENSHOTS).map((image) => ({
+        id: String(image.id || ""),
+        section: String(image.section || ""),
+        caption: String(image.caption || "").slice(0, 200),
+        source: String(image.source || "screenshot")
+      }))
+      : [];
+    const result = await requestAiPatch(manual, instruction, images, hasUpload);
+    if (result.error) throw new Error(result.error);
+    if (!result.patch) throw new Error(result.summary || "কোনো edit patch তৈরি হয়নি।");
+    if (["add_image", "remove_image"].includes(result.patch?.action)) {
+      const imageAction = validateImagePatch(result.patch, manual, images, instruction, hasUpload);
+      return res.json({
+        manual,
+        summary: cleanInstruction(result.summary) || "Image update করা হয়েছে।",
+        provider: process.env.AI_PROVIDER || (getAiApiKey() ? "configured" : "local"),
+        imageAction
+      });
+    }
     const updatedManual = applySafePatch(JSON.parse(JSON.stringify(manual)), result.patch);
     res.json({
       manual: updatedManual,

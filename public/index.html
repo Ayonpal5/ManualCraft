@@ -63,9 +63,11 @@
         <button id="auto-screenshot" class="secondary" type="button">সব section-এর Public screenshot তৈরি করুন</button>
         <section class="ai-editor" aria-label="AI manual editor">
           <h2>AI Content Editor</h2>
-          <p>Heading/point দিয়ে manual বানান অথবা add, edit, remove করতে বলুন।</p>
+          <p>Section ধরে লেখা/ধাপ/লাইন ও ছবি যোগ, edit বা remove করুন; heading দিয়েও manual বানাতে পারবেন।</p>
           <div id="ai-chat" class="ai-chat" role="log" aria-live="polite"></div>
-          <textarea id="ai-input" rows="3" placeholder="Heading-only example: ১. Daily Attendance&#10;২. Personal Profile&#10;৩. Leave Request"></textarea>
+          <textarea id="ai-input" rows="3" placeholder="যেমন: Download section-এ নতুন line যোগ করো, অথবা এই ছবিটি upload করে যোগ করো"></textarea>
+          <label class="ai-image-label" for="ai-image">ছবি attach করুন (JPEG/PNG, সর্বোচ্চ ৫ MB)</label>
+          <input id="ai-image" type="file" accept="image/jpeg,image/png">
           <div class="ai-actions">
             <button id="ai-send" type="button">AI দিয়ে পরিবর্তন</button>
             <button id="ai-undo" class="secondary" type="button" disabled>Undo</button>

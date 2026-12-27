@@ -71,6 +71,8 @@ button:disabled { opacity: .6; cursor: wait; }
 .ai-message.user { background: #dfeaff; }
 .ai-message.assistant { background: white; border: 1px solid var(--line); }
 .ai-editor textarea { width: 100%; min-height: 70px; resize: vertical; padding: 8px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; }
+.ai-image-label { margin: 8px 0 4px; font-size: 12px; }
+.ai-editor input[type="file"] { padding: 6px; font-size: 12px; }
 .ai-actions { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-top: 7px; }
 
 .document { min-height: 500px; padding: 24px 28px 50px; }
@@ -78,6 +80,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .document h1 { color: #174b99; }
 .document h2 { padding-bottom: 7px; border-bottom: 1px solid var(--line); color: #174b99; }
 .document ol { padding-left: 28px; }
+.document li, .document p { white-space: pre-line; }
 .document li { margin: 7px 0; }
 .document .screenshot { max-width: 100%; margin: 16px 0; }
 .document .screenshot img { max-width: 100%; max-height: 520px; border: 1px solid var(--line); border-radius: 4px; object-fit: contain; }

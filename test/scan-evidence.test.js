@@ -212,6 +212,167 @@ async function postBuild(scan) {
   });
 }
 
+async function postAiEdit(manual, instruction, { images = [], imageUpload = "" } = {}) {
+  return postJson("/api/ai-edit", { manual, instruction, images, imageUpload });
+}
+
+async function postJson(pathname, value) {
+  await new Promise((resolve) => server.listening ? resolve() : server.once("listening", resolve));
+  const body = JSON.stringify(value);
+  return new Promise((resolve, reject) => {
+    const request = http.request({
+      port: server.address().port,
+      path: pathname,
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
+    }, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("end", () => {
+        const responseBody = Buffer.concat(chunks);
+        const contentType = response.headers["content-type"] || "";
+        resolve({
+          status: response.statusCode,
+          body: contentType.includes("application/json") ? JSON.parse(responseBody.toString("utf8")) : responseBody
+        });
+      });
+    });
+    request.on("error", reject);
+    request.end(body);
+  });
+}
+
+test("AI editor keeps only the requested existing section", async () => {
+  const result = await postAiEdit({
+    title: "WebODM Manual",
+    sections: [
+      { id: "setup", title: "1. Setup", steps: [] },
+      { id: "download", title: "2. Download WebODM - Free Drone Mapping Software", steps: ["Open the download page."] },
+      { id: "community", title: "3. Community", steps: [] }
+    ]
+  }, "amake sudu download section er manual banai dao");
+
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.manual.sections.map((section) => section.id), ["download"]);
+  assert.match(result.body.summary, /শুধু/);
+});
+
+test("AI editor adds an instruction line to the named section", async () => {
+  const manual = {
+    title: "WebODM Manual",
+    sections: [
+      { id: "setup", title: "1. Setup", steps: [] },
+      { id: "download", title: "2. Download WebODM", steps: ["Open the download page."] }
+    ]
+  };
+  const result = await postAiEdit(manual, "section 2-এ new line add: Verify the file before installing");
+
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.manual.sections[1].steps, [
+    "Open the download page.",
+    "Verify the file before installing"
+  ]);
+});
+
+test("AI editor scopes an 'only' instruction without removing other sections", async () => {
+  const result = await postAiEdit({
+    title: "WebODM Manual",
+    sections: [
+      { id: "setup", title: "1. Setup", steps: [] },
+      { id: "download", title: "2. Download WebODM", steps: [] }
+    ]
+  }, "only add a new line to Download section: Verify the file");
+
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.manual.sections.map((section) => section.id), ["setup", "download"]);
+  assert.deepEqual(result.body.manual.sections[1].steps, ["Verify the file"]);
+});
+
+test("AI editor removes a numbered line from the named section", async () => {
+  const result = await postAiEdit({
+    title: "WebODM Manual",
+    sections: [
+      { id: "setup", title: "1. Setup", steps: [] },
+      { id: "download", title: "2. Download WebODM", steps: ["Open the download page.", "Choose your operating system."] }
+    ]
+  }, "section 2 line 1 delete");
+
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.manual.sections[1].steps, ["Choose your operating system."]);
+});
+
+test("AI editor attaches an uploaded image to the named section", async () => {
+  const result = await postAiEdit({
+    title: "WebODM Manual",
+    sections: [{ id: "download", title: "Download WebODM", url: "https://example.com/download", steps: [] }]
+  }, "এই ছবিটি Download section-এ যোগ করো", {
+    imageUpload: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAE="
+  });
+
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.imageAction, {
+    action: "add",
+    imageSource: "upload",
+    sectionId: "download",
+    caption: "Download WebODM"
+  });
+});
+
+test("AI editor adds an image from a user-provided URL", async () => {
+  const result = await postAiEdit({
+    title: "WebODM Manual",
+    sections: [{ id: "download", title: "Download WebODM", steps: [] }]
+  }, "Download section-এ image যোগ করুন: https://example.com/diagram.png");
+
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.imageAction, {
+    action: "add",
+    imageSource: "url",
+    sectionId: "download",
+    url: "https://example.com/diagram.png",
+    caption: "Download WebODM"
+  });
+});
+
+test("AI editor removes the requested existing section image", async () => {
+  const result = await postAiEdit({
+    title: "WebODM Manual",
+    sections: [{ id: "download", title: "Download WebODM", steps: [] }]
+  }, "Download section থেকে image remove করো", {
+    images: [{ id: "download-image", section: "download", caption: "Installer screenshot", source: "screenshot" }]
+  });
+
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.imageAction, { action: "remove", imageId: "download-image" });
+});
+
+test("image URL import rejects private network addresses", async () => {
+  const result = await postJson("/api/image", { url: "http://127.0.0.1/" });
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /নিরাপত্তা সীমার বাইরে/);
+});
+
+test("uploaded section images are included in Word and PDF exports", async () => {
+  const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8ioAAAAASUVORK5CYII=";
+  const payload = {
+    manual: {
+      title: "Image Manual",
+      subtitle: "Test",
+      website: "https://example.com",
+      sections: [{ id: "download", title: "Download", steps: [] }]
+    },
+    screenshots: [{ id: "test-image", section: "download", caption: "Example image", dataUrl: image }]
+  };
+
+  const docx = await postJson("/api/export/docx", payload);
+  assert.equal(docx.status, 200);
+  assert(Object.keys(unzipSync(docx.body)).some((name) => name.startsWith("word/media/")));
+
+  const pdf = await postJson("/api/export/pdf", payload);
+  assert.equal(pdf.status, 200);
+  assert.equal(pdf.body.subarray(0, 4).toString("ascii"), "%PDF");
+});
+
 test("server refuses login and low-evidence scans", async () => {
   const page = {
     title: "ComMicPlan",

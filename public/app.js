@@ -11,6 +11,7 @@ let scan = null;
 let manual = null;
 let markdown = "";
 let screenshots = [];
+let screenshotUndo = null;
 let loginSiteUrl = "";
 
 generateButton.addEventListener("click", generate);
@@ -51,6 +52,9 @@ async function generate() {
     manual = null;
     markdown = "";
     screenshots = [];
+    manualUndo = null;
+    screenshotUndo = null;
+    document.getElementById("ai-undo").disabled = true;
     loginSiteUrl = "";
     openLoginSiteButton.hidden = true;
     setBusy(true, "ওয়েবসাইট public পেজ ও structure পড়া হচ্ছে…");
@@ -75,6 +79,7 @@ async function generate() {
     screenshots = [];
     render();
     const screenshotResult = await addAutomaticScreenshots();
+    rebuildMarkdown();
     const unavailableMessage = scan.unavailable.length
       ? ` ${scan.unavailable.length}টি linked page পড়া যায়নি; details manual-এ আছে।`
       : "";
@@ -139,13 +144,13 @@ function renderDocument() {
     ${manual.purpose ? `<p><strong>উদ্দেশ্য:</strong> ${escapeHtml(manual.purpose)}</p>` : ""}`;
 
   manual.sections.forEach((section) => {
-    const shot = screenshots.find((item) => item.section === section.id);
+    const shots = screenshots.filter((item) => item.section === section.id);
     html += `<section id="${escapeHtml(section.id)}"><h2>${escapeHtml(section.title)}</h2>
       ${section.url ? `<p><a href="${escapeHtml(section.url)}">${escapeHtml(section.url)}</a></p>` : ""}
       ${section.summary ? `<p>${escapeHtml(section.summary)}</p>` : ""}
       <ol>${section.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
       ${section.example ? `<p><strong>উদাহরণ:</strong> ${escapeHtml(section.example)}</p>` : ""}
-      ${shot ? `<figure class="screenshot"><img src="${escapeHtml(shot.dataUrl)}" alt="${escapeHtml(shot.caption || section.title)}"><figcaption>${escapeHtml(shot.caption || "Captured screenshot")}</figcaption></figure>` : ""}
+      ${shots.map((shot) => `<figure class="screenshot"><img src="${escapeHtml(shot.dataUrl)}" alt="${escapeHtml(shot.caption || section.title)}"><figcaption>${escapeHtml(shot.caption || "Captured screenshot")}</figcaption></figure>`).join("")}
       </section>`;
   });
   documentView.innerHTML = html;
@@ -170,9 +175,12 @@ async function addAutomaticScreenshots() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
       if (!result.dataUrl) throw new Error("Screenshot data পাওয়া যায়নি।");
-      screenshots = screenshots.filter((item) => item.section !== target.section.id);
+      screenshots = screenshots.filter((item) =>
+        item.section !== target.section.id || (item.source && item.source !== "screenshot"));
       screenshots.push({
+        id: createImageId(),
         section: target.section.id,
+        source: "screenshot",
         caption: `${target.section.title} — Screenshot`,
         dataUrl: result.dataUrl
       });
@@ -204,34 +212,101 @@ function rebuildMarkdown() {
     if (section.summary) lines.push(`- **Description:** ${section.summary}`);
     section.steps.forEach((step, index) => lines.push(`${index + 1}. ${step}`));
     if (section.example) lines.push("", `**Example:** ${section.example}`, "");
+    screenshots.filter((image) => image.section === section.id).forEach((image) => {
+      lines.push(`![${String(image.caption || section.title).replace(/[\]\\]/g, "")}](${image.dataUrl})`, "");
+    });
   }
   markdown = lines.join("\n");
 }
 
+function createImageId() {
+  return `image-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function readImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => resolve(reader.result));
+    reader.addEventListener("error", () => reject(new Error("ছবি পড়া যায়নি।")));
+    reader.readAsDataURL(file);
+  });
+}
+
 async function sendAiInstruction() {
   const input = document.getElementById("ai-input");
-  const instruction = input.value.trim();
+  const imageInput = document.getElementById("ai-image");
+  const file = imageInput.files[0];
+  const instruction = input.value.trim() || (file ? "এই ছবিটি manual-এ যোগ করুন" : "");
   if (!instruction) {
     setStatus("AI-কে add/edit/remove instruction লিখুন।", true);
     return;
   }
+  if (file && !["image/jpeg", "image/png"].includes(file.type)) {
+    setStatus("শুধু JPEG বা PNG image attach করুন।", true);
+    return;
+  }
+  if (file && file.size > 5_000_000) {
+    setStatus("Image ৫ MB সীমার মধ্যে রাখুন।", true);
+    return;
+  }
   try {
     setBusy(true, "AI manual পরিবর্তন করছে…");
-    addChatMessage("user", instruction);
-    input.value = "";
+    const imageUpload = file ? await readImageFile(file) : "";
+    addChatMessage("user", `${instruction}${file ? ` [ছবি: ${file.name}]` : ""}`);
     const response = await fetch("/api/ai-edit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ manual, instruction })
+      body: JSON.stringify({
+        manual,
+        instruction,
+        imageUpload,
+        images: screenshots.map(({ id, section, caption, source }) => ({ id, section, caption, source }))
+      })
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
+
+    const updatedScreenshots = screenshots.filter((image) =>
+      result.manual.sections.some((section) => section.id === image.section));
+    if (result.imageAction?.action === "remove") {
+      const imageIndex = updatedScreenshots.findIndex((image) => image.id === result.imageAction.imageId);
+      if (imageIndex < 0) throw new Error("যে image-টি বাদ দিতে বলেছেন সেটি পাওয়া যায়নি।");
+      updatedScreenshots.splice(imageIndex, 1);
+    } else if (result.imageAction?.action === "add") {
+      let dataUrl;
+      if (result.imageAction.imageSource === "upload") {
+        dataUrl = imageUpload;
+      } else {
+        const endpoint = result.imageAction.imageSource === "screenshot" ? "/api/screenshot" : "/api/image";
+        const imageResponse = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: result.imageAction.url })
+        });
+        const imageResult = await imageResponse.json();
+        if (!imageResponse.ok) throw new Error(imageResult.error || "Image যোগ করা যায়নি।");
+        dataUrl = imageResult.dataUrl;
+      }
+      if (!dataUrl) throw new Error("Image data পাওয়া যায়নি।");
+      updatedScreenshots.push({
+        id: createImageId(),
+        section: result.imageAction.sectionId,
+        source: result.imageAction.imageSource,
+        caption: result.imageAction.caption,
+        dataUrl
+      });
+    }
+
     manualUndo = manual ? JSON.parse(JSON.stringify(manual)) : null;
+    screenshotUndo = JSON.parse(JSON.stringify(screenshots));
     manual = result.manual;
+    screenshots = updatedScreenshots;
+    input.value = "";
+    imageInput.value = "";
     rebuildMarkdown();
     render();
     workspace.hidden = false;
-    document.getElementById("ai-undo").disabled = !manualUndo;
+    document.getElementById("ai-undo").disabled = !manualUndo && !screenshotUndo;
     addChatMessage("assistant", result.summary);
     setStatus("Manual AI দিয়ে update হয়েছে।");
   } catch (error) {
@@ -247,9 +322,11 @@ document.getElementById("ai-input").addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") sendAiInstruction();
 });
 document.getElementById("ai-undo").addEventListener("click", () => {
-  if (!manualUndo) return;
-  manual = manualUndo;
+  if (!manualUndo && !screenshotUndo) return;
+  if (manualUndo) manual = manualUndo;
   manualUndo = null;
+  if (screenshotUndo) screenshots = screenshotUndo;
+  screenshotUndo = null;
   rebuildMarkdown();
   render();
   document.getElementById("ai-undo").disabled = true;
@@ -297,13 +374,17 @@ document.getElementById("auto-screenshot").addEventListener("click", async () =>
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
-      screenshots = screenshots.filter((item) => item.section !== target.section.id);
+      screenshots = screenshots.filter((item) =>
+        item.section !== target.section.id || (item.source && item.source !== "screenshot"));
       screenshots.push({
+        id: createImageId(),
         section: target.section.id,
+        source: "screenshot",
         caption: `${target.section.title} — Screenshot`,
         dataUrl: result.dataUrl
       });
     }
+    rebuildMarkdown();
     renderDocument();
     setStatus(`${targets.length}টি section-এর screenshot যোগ হয়েছে।`);
   } catch (error) {
@@ -354,6 +435,7 @@ function setBusy(isBusy, message) {
   document.getElementById("auto-screenshot").disabled = isBusy;
   document.getElementById("ai-send").disabled = isBusy;
   document.getElementById("ai-input").disabled = isBusy;
+  document.getElementById("ai-image").disabled = isBusy;
   document.querySelectorAll(".actions button").forEach((button) => button.disabled = isBusy);
   if (message) setStatus(message);
 }
