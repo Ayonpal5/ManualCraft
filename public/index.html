@@ -11,12 +11,21 @@
     <header class="hero">
       <div>
         <p class="eyebrow">PUBLIC DOCUMENTATION TOOL</p>
-        <h1>যেকোনো Website-এর Manual বা SOP বানান</h1>
+        <h1>Website-এর Manual বা SOP বানান</h1>
       </div>
       <span class="status" id="service-status">Ready</span>
     </header>
 
     <section class="panel">
+      <section class="access-help" aria-labelledby="access-help-title">
+        <h2 id="access-help-title">লিংক দেওয়ার আগে</h2>
+        <ol>
+          <li>Public page হলে তার URL নিচে দিন।</li>
+          <li>Login দরকার হলে Chrome-এ site খুলে নিজের account দিয়ে sign in করুন; MFA/CAPTCHA site-এ নিজে সম্পন্ন করে manual-এর target page খুলুন।</li>
+          <li>Private/logged-in page-এর URL Chrome extension-এ দিন। এই web app আপনার Chrome login session ব্যবহার করতে পারে না।</li>
+        </ol>
+        <p>Password, OTP বা CAPTCHA answer ManualCraft-এ দেবেন না। Extension private page locally পড়ে; login/anti-bot বাধা থাকলে সেটি স্পষ্টভাবে জানাবে।</p>
+      </section>
       <label for="url">ওয়েবসাইটের সম্পূর্ণ URL</label>
       <div class="row">
         <input id="url" type="url" placeholder="https://example.com" autocomplete="url">

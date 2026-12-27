@@ -35,6 +35,27 @@ footer {
   color: #58657a;
 }
 
+.instructions {
+  margin-bottom: 14px;
+  padding: 11px;
+  border: 1px solid #c9d8ef;
+  border-radius: 7px;
+  background: #edf4ff;
+}
+
+.instructions h2 {
+  margin-bottom: 5px;
+}
+
+.instructions ol {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.instructions li + li {
+  margin-top: 4px;
+}
+
 label {
   display: block;
   margin-bottom: 6px;

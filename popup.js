@@ -14,9 +14,20 @@ const wamsScreenshots = {};
 let currentScan = null;
 const screenshots = [];
 
+function clearPreviousResult() {
+  resultSection.hidden = true;
+  result.textContent = "";
+  currentExportHtml = "";
+  currentScan = null;
+  wamsMode = false;
+  screenshots.splice(0);
+  Object.keys(wamsScreenshots).forEach((key) => delete wamsScreenshots[key]);
+}
+
 scanButton.addEventListener("click", async () => {
   try {
-    setBusy(true, "পাবলিক পেজগুলো পড়া হচ্ছে…");
+    clearPreviousResult();
+    setBusy(true, "Chrome-এর page পড়া হচ্ছে…");
     const scan = await scanSite(parsePublicUrl(siteUrlInput.value));
     screenshots.splice(0);
     Object.keys(wamsScreenshots).forEach((key) => delete wamsScreenshots[key]);
@@ -31,7 +42,10 @@ scanButton.addEventListener("click", async () => {
       ? createWamsReportHtml(requestInput.value.trim())
       : createReportHtml(scan, requestInput.value.trim());
     resultSection.hidden = false;
-    setStatus(`${scan.pages.length}টি পেজ পড়া হয়েছে।`);
+    const unavailableMessage = scan.unavailable.length
+      ? ` ${scan.unavailable.length}টি page পড়া যায়নি; details manual-এ আছে।`
+      : "";
+    setStatus(`${scan.pages.length}টি পেজ পড়া হয়েছে।${unavailableMessage}`, scan.unavailable.length > 0);
   } catch (error) {
     setStatus(error.message || "সাইট বিশ্লেষণ করা যায়নি।", true);
   } finally {
@@ -41,6 +55,7 @@ scanButton.addEventListener("click", async () => {
 
 generateButton.addEventListener("click", async () => {
   try {
+    clearPreviousResult();
     setBusy(true, "পেজ পড়া হচ্ছে…");
     const scan = await scanSite(parsePublicUrl(siteUrlInput.value), 1);
     screenshots.splice(0);
@@ -154,28 +169,43 @@ async function scanSite(startUrl, pageLimit) {
 
   return {
     origin,
-    startUrl: `${startUrl.origin}${startUrl.pathname}`,
+    startUrl: `${startUrl.origin}${startUrl.pathname}${startUrl.search}`,
     pages,
     pageLimit: limit,
     unavailable
   };
 }
 
-async function captureLivePage(url) {
+async function captureLivePage(url, tabId) {
   if (!chrome.tabs || !chrome.scripting) return null;
 
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = tabId
+      ? await chrome.tabs.get(tabId)
+      : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
     if (!tab?.id || !tab.url) return null;
 
     const tabUrl = new URL(tab.url);
-    const normalizedUrl = `${url.origin}${url.pathname}`;
-    const normalizedTabUrl = `${tabUrl.origin}${tabUrl.pathname}`;
-    if (normalizedTabUrl !== normalizedUrl) return null;
+    if (tabUrl.origin !== url.origin) return null;
+    const currentPath = `${tabUrl.pathname}${tabUrl.search}`;
+    const requestedPath = `${url.pathname}${url.search}`;
+    const isLoginRoute = isAuthenticationPath(tabUrl.pathname);
+    if (currentPath !== requestedPath && !isLoginRoute) return null;
 
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: () => {
+      func: async () => {
+        let previousText = "";
+        let stableReadings = 0;
+        for (let attempt = 0; attempt < 12; attempt += 1) {
+          const root = document.querySelector("main,article,[role='main']") || document.body;
+          const text = String(root?.innerText || root?.textContent || "").replace(/\s+/g, " ").trim();
+          const enoughText = text.length >= 80 || document.querySelector('input[type="password"]');
+          stableReadings = text === previousText && enoughText ? stableReadings + 1 : 0;
+          if (attempt >= 2 && stableReadings >= 2) break;
+          previousText = text;
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
         const cleanText = (value) => (value || "").replace(/\s+/g, " ").trim().slice(0, 240);
         const visible = (element) =>
           !element.hidden &&
@@ -226,7 +256,7 @@ async function captureLivePage(url) {
               if (linkUrl.origin !== location.origin || !["http:", "https:"].includes(linkUrl.protocol)) return null;
               return {
                 label: cleanText(anchor.innerText || anchor.textContent || anchor.getAttribute("aria-label") || anchor.title),
-                url: `${linkUrl.origin}${linkUrl.pathname}`
+                url: `${linkUrl.origin}${linkUrl.pathname}${linkUrl.search}`
               };
             } catch {
               return null;
@@ -249,10 +279,13 @@ async function captureLivePage(url) {
           .filter((image, index, list) => list.findIndex((item) => item.url === image.url) === index)
           .slice(0, 5);
         const description = document.querySelector('meta[name="description"]')?.content;
+        const contentRoot = document.querySelector("main,article,[role='main']") || document.body;
         return {
           title: cleanText(document.title),
-          url: `${location.origin}${location.pathname}`,
+          url: `${location.origin}${location.pathname}${location.search}`,
           summary: cleanText(description) || headings.slice(0, 4).map((heading) => heading.text).join(" · "),
+          content: String(contentRoot?.innerText || contentRoot?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 4000),
+          requiresLogin: Boolean(document.querySelector('input[type="password"]')),
           headings,
           buttons,
           forms,
@@ -263,16 +296,82 @@ async function captureLivePage(url) {
     });
 
     const page = results[0]?.result;
-    if (!page || (!page.title && !page.headings.length)) return null;
-    return page;
+    if (!page) return null;
+    const pageUrl = new URL(page.url);
+    const isRequestedPage = `${pageUrl.pathname}${pageUrl.search}` === `${url.pathname}${url.search}`;
+    const isLoginRedirect = !isRequestedPage && isAuthenticationPath(pageUrl.pathname);
+    if (!isRequestedPage && !page.requiresLogin && !isLoginRedirect) return null;
+    return isLoginRedirect
+      ? { ...page, requiresLogin: true }
+      : page;
   } catch {
     return null;
   }
 }
 
+async function capturePageInBrowserTab(url, expectedOrigin) {
+  if (!chrome.tabs?.create || !chrome.scripting) return null;
+  let tab;
+  try {
+    tab = await chrome.tabs.create({ url: url.href, active: false });
+    if (!tab.id) throw new Error("পেজ খোলার জন্য browser tab তৈরি হয়নি।");
+    await waitForTabToLoad(tab.id);
+    const loadedTab = await chrome.tabs.get(tab.id);
+    if (!loadedTab.url || new URL(loadedTab.url).origin !== expectedOrigin) {
+      throw new Error("অন্য ডোমেইনে redirect হওয়ায় page পড়া হয়নি।");
+    }
+    const page = await captureLivePage(url, tab.id);
+    if (!page) throw new Error("Browser থেকে page content পড়া যায়নি।");
+    if (new URL(page.url).origin !== expectedOrigin) {
+      throw new Error("অন্য ডোমেইনে redirect হওয়ায় page পড়া হয়নি।");
+    }
+    if (page.requiresLogin) {
+      throw new Error("এই page login চাইছে। Chrome-এ site-এ login করে আবার scan করুন।");
+    }
+    if (!hasSufficientPageEvidence(page)) {
+      throw new Error("এই page-এ manual তৈরির মতো পড়ার উপযোগী লেখা বা UI পাওয়া যায়নি। Chrome-এ page খুলে, login দরকার হলে login করে আবার scan করুন।");
+    }
+    return page;
+  } finally {
+    if (tab?.id) {
+      try {
+        await chrome.tabs.remove(tab.id);
+      } catch (error) {
+        if (!/No tab with id/.test(error.message || "")) throw error;
+      }
+    }
+  }
+}
+
+function waitForTabToLoad(tabId) {
+  return new Promise((resolve, reject) => {
+    let timer;
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onUpdated = (updatedTabId, changeInfo) => {
+      if (updatedTabId === tabId && changeInfo.status === "complete") finish();
+    };
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    timer = setTimeout(() => finish(new Error("Browser tab load-এর সময়সীমা পেরিয়েছে।")), 20000);
+    chrome.tabs.get(tabId).then((tab) => {
+      if (tab.status === "complete") finish();
+    }).catch(finish);
+  });
+}
+
 async function fetchPublicPage(url, expectedOrigin) {
   const livePage = await captureLivePage(url);
-  if (livePage) return livePage;
+  if (livePage?.requiresLogin) {
+    throw new Error("এই page login চাইছে। Chrome-এ site-এ login করে আবার scan করুন।");
+  }
+  if (hasSufficientPageEvidence(livePage)) return livePage;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -287,25 +386,61 @@ async function fetchPublicPage(url, expectedOrigin) {
     const contentType = response.headers.get("content-type") || "";
     const length = Number(response.headers.get("content-length") || 0);
 
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      if ([401, 403, 429].includes(response.status)) {
+        const rendered = await capturePageInBrowserTab(url, expectedOrigin);
+        if (rendered) return rendered;
+      }
+      throw new Error(`HTTP ${response.status}`);
+    }
     if (!contentType.includes("text/html")) throw new Error("HTML পেজ নয়");
     if (length > MAX_PAGE_BYTES) throw new Error("পেজটি ২ MB সীমার চেয়ে বড়");
 
     const finalUrl = new URL(response.url || url.href);
-    if (finalUrl.origin !== expectedOrigin) throw new Error("অন্য ডোমেইনে redirect হয়েছে");
+    if (finalUrl.origin !== expectedOrigin) {
+      const rendered = await capturePageInBrowserTab(url, expectedOrigin);
+      if (rendered) return rendered;
+      throw new Error("অন্য ডোমেইনে redirect হয়েছে");
+    }
 
     const html = await response.text();
     if (html.length > MAX_PAGE_BYTES) throw new Error("পেজটি ২ MB সীমার চেয়ে বড়");
     const doc = new DOMParser().parseFromString(html, "text/html");
+    doc.querySelectorAll("script,style,noscript,svg").forEach((element) => element.remove());
     const page = extractPage(doc, finalUrl, expectedOrigin);
-    if (!page.title && !page.headings.length) throw new Error("পড়ার মতো শিরোনাম পাওয়া যায়নি");
+    if (page.requiresLogin) {
+      throw new Error("এই page login চাইছে। Chrome-এ site-এ login করে আবার scan করুন।");
+    }
+    if (!hasSufficientPageEvidence(page)) {
+      const rendered = await capturePageInBrowserTab(url, expectedOrigin);
+      if (hasSufficientPageEvidence(rendered)) return rendered;
+      throw new Error("এই page-এ manual তৈরির মতো পড়ার উপযোগী লেখা বা UI পাওয়া যায়নি। Chrome-এ page খুলে, login দরকার হলে login করে আবার scan করুন।");
+    }
     return page;
   } catch (error) {
     if (error && error.name === "AbortError") throw new Error("পেজ পড়তে সময়সীমা পেরিয়ে গেছে");
+    if (/পড়ার মতো শিরোনাম পাওয়া যায়নি/.test(error.message)) {
+      const rendered = await capturePageInBrowserTab(url, expectedOrigin);
+      if (rendered) return rendered;
+    }
     throw error;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function hasSufficientPageEvidence(page) {
+  if (!page || page.requiresLogin) return false;
+  const contentLength = String(page.content || "").trim().length;
+  const structureCount = (page.headings?.length || 0) +
+    (page.buttons?.length || 0) +
+    (page.links?.length || 0) +
+    (page.forms?.length || 0);
+  return contentLength >= 80 || (contentLength >= 30 && structureCount >= 3);
+}
+
+function isAuthenticationPath(pathname) {
+  return /(?:^|\/)(?:login|log-in|sign-?in|auth)(?:\/|$)/i.test(pathname);
 }
 
 function extractPage(doc, pageUrl, expectedOrigin) {
@@ -367,7 +502,7 @@ function extractPage(doc, pageUrl, expectedOrigin) {
         if (url.origin !== expectedOrigin || !["http:", "https:"].includes(url.protocol)) return null;
         return {
           label: cleanText(anchor.innerText || anchor.textContent || anchor.getAttribute("aria-label") || anchor.title),
-          url: `${url.origin}${url.pathname}`
+          url: `${url.origin}${url.pathname}${url.search}`
         };
       } catch {
         return null;
@@ -392,10 +527,13 @@ function extractPage(doc, pageUrl, expectedOrigin) {
     .slice(0, 5);
 
   const description = doc.querySelector('meta[name="description"]')?.content;
+  const contentRoot = doc.querySelector("main,article,[role='main']") || doc.body;
   return {
     title: cleanText(doc.title),
-    url: `${pageUrl.origin}${pageUrl.pathname}`,
+    url: `${pageUrl.origin}${pageUrl.pathname}${pageUrl.search}`,
     summary: cleanText(description) || headings.slice(0, 4).map((heading) => heading.text).join(" · "),
+    content: String(contentRoot?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 4000),
+    requiresLogin: Boolean(doc.querySelector('input[type="password"]')) || isAuthenticationPath(pageUrl.pathname),
     headings,
     buttons,
     forms,
@@ -628,7 +766,7 @@ function createWamsReportHtml(request) {
 
 function createSiteSop(scan, request) {
   const lines = [
-    `# ${new URL(scan.origin).hostname} — ওয়েবসাইট SOP`,
+    `# ${new URL(scan.origin).hostname} — ওয়েবসাইট ব্যবহার নির্দেশিকা`,
     "",
     `- **বিশ্লেষিত পেজ:** ${scan.pages.length} (সর্বোচ্চ ${scan.pageLimit})`,
     `- **তৈরির সময়:** ${new Date().toLocaleString("bn-BD")}`,
@@ -641,11 +779,16 @@ function createSiteSop(scan, request) {
   scan.pages.forEach((page, index) => {
     lines.push(`### ${index + 1}. ${page.title || page.url}`, "", `- **লিংক:** ${page.url}`);
     if (page.summary) lines.push(`- **বিবরণ:** ${page.summary}`);
+    if (page.content) lines.push(`- **পেজের বিষয়বস্তু:** ${page.content.slice(0, 1500)}`);
     if (page.headings.length) lines.push(`- **বিভাগ:** ${page.headings.map((item) => item.text).join(", ")}`);
     if (page.buttons.length) lines.push(`- **দেখা বোতাম:** ${page.buttons.map((item) => item.label).join(", ")}`);
     const fields = page.forms.flatMap((form) => form.fields);
     if (fields.length) {
       lines.push(`- **ফর্মের ঘর:** ${fields.map((field) => `${field.label}${field.required ? " (আবশ্যক)" : ""}`).join(", ")}`);
+    }
+    if (page.links.length) {
+      lines.push("- **পরবর্তী পেজের লিংক:**");
+      page.links.slice(0, 10).forEach((link) => lines.push(`  - [${link.label}](${link.url})`));
     }
     if (page.images.length) {
       lines.push("- **ছবি:**");
@@ -661,7 +804,7 @@ function createSiteSop(scan, request) {
   lines.push(
     "## সীমাবদ্ধতা",
     "",
-    "শুধু public HTML পড়া হয়েছে; কোনো button চাপা, form পূরণ/জমা বা login করা হয়নি। JavaScript দিয়ে পরে তৈরি হওয়া content ও button-এর কাজ যাচাই করা হয়নি। ব্যবহারের আগে ধাপগুলো নিজে মিলিয়ে নিন।"
+    "এই নির্দেশিকা পেজে দেখা লেখা, link ও control থেকে তৈরি। কোনো button চাপা বা form জমা দেওয়া হয়নি। Login দরকার হলে Chrome-এ নিজে login করে আবার scan করুন। Extension password/cookie সংগ্রহ করে না বা app/AI-তে পাঠায় না; Chrome site-এ তার নিজস্ব session ব্যবহার করতে পারে।"
   );
   return lines.join("\n");
 }
@@ -675,7 +818,9 @@ function createManual(page, request) {
     ""
   ];
   if (request) lines.push("## উদ্দেশ্য", "", request, "");
-  lines.push("## পেজের বিবরণ", "", page.summary || "এই পেজের শিরোনাম ও বিভাগ থেকে বিবরণ তৈরি হয়েছে।", "", "## বিভাগ", "");
+  lines.push("## পেজের বিবরণ", "", page.summary || page.content || "এই পেজ থেকে বর্ণনামূলক লেখা পাওয়া যায়নি।", "");
+  if (page.content) lines.push("## পেজের মূল বিষয়বস্তু", "", page.content, "");
+  lines.push("## বিভাগ", "");
   if (page.headings.length) page.headings.forEach((heading) => lines.push(`- ${heading.text}`));
   else lines.push("- কোনো শিরোনাম পাওয়া যায়নি।");
   lines.push("", "## বোতাম", "");
@@ -685,7 +830,11 @@ function createManual(page, request) {
   const fields = page.forms.flatMap((form) => form.fields);
   if (fields.length) fields.forEach((field) => lines.push(`- ${field.label}${field.required ? " (আবশ্যক)" : ""}`));
   else lines.push("- কোনো ফর্ম পাওয়া যায়নি।");
-  lines.push("", "## সীমাবদ্ধতা", "", "শুধু পাবলিক HTML পড়া হয়েছে। কোনো button চাপা বা form জমা হয়নি।");
+  if (page.links.length) {
+    lines.push("", "## সংশ্লিষ্ট লিংক", "");
+    page.links.slice(0, 20).forEach((link) => lines.push(`- [${link.label}](${link.url})`));
+  }
+  lines.push("", "## সীমাবদ্ধতা", "", "এই নির্দেশিকা দেখা পেজের তথ্যের উপর ভিত্তি করে। কোনো button চাপা বা form জমা হয়নি। Login দরকার হলে Chrome-এ নিজে login করে আবার scan করুন।");
   return lines.join("\n");
 }
 
@@ -706,6 +855,7 @@ function createReportHtml(scan, request) {
     return `<section><h2>পেজ ${index + 1}: ${escapeHtml(page.title || page.url)}</h2>
       <p><a href="${escapeHtml(page.url)}">${escapeHtml(page.url)}</a></p>
       ${page.summary ? `<p>${escapeHtml(page.summary)}</p>` : ""}
+      ${page.content ? `<p>${escapeHtml(page.content.slice(0, 1500))}</p>` : ""}
       ${headings ? `<h3>বিভাগ</h3><ul>${headings}</ul>` : ""}
       ${buttons ? `<h3>দেখা বোতাম</h3><ul>${buttons}</ul>` : ""}
       ${forms ? `<h3>ফর্মের ঘর</h3><ul>${forms}</ul>` : ""}
@@ -724,7 +874,7 @@ function createReportHtml(scan, request) {
   return `<h1>${escapeHtml(new URL(scan.origin).hostname)} — ওয়েবসাইট SOP</h1>
     <p>পড়া হয়েছে ${scan.pages.length}টি public page। ${request ? `উদ্দেশ্য: ${escapeHtml(request)}` : ""}</p>
     ${generalScreenshots}${sections}${unavailable}
-    <section><h2>সীমাবদ্ধতা</h2><p>শুধু public HTML পড়া হয়েছে। কোনো button চাপা, form জমা বা login করা হয়নি।</p></section>`;
+    <section><h2>সীমাবদ্ধতা</h2><p>পেজে দেখা লেখা ও control থেকে এই নির্দেশিকা তৈরি হয়েছে। কোনো button চাপা বা form জমা দেওয়া হয়নি। Extension password/cookie সংগ্রহ করে না বা app/AI-তে পাঠায় না।</p></section>`;
 }
 
 function escapeHtml(value) {

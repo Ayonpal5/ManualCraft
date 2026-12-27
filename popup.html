@@ -11,13 +11,23 @@
     <main>
       <header>
         <h1>ওয়েবসাইট ম্যানুয়াল</h1>
-        <p>লিংক থেকে পাবলিক সাইটের নির্দেশিকা তৈরি করুন</p>
+        <p>Public page বা Chrome-এ খোলা logged-in page থেকে নির্দেশিকা তৈরি করুন</p>
       </header>
+
+      <section class="instructions" aria-labelledby="instructions-title">
+        <h2 id="instructions-title">লিংক দেওয়ার আগে</h2>
+        <ol>
+          <li>Chrome-এ target website খুলুন। Login চাইলে site-এর নিজের login page-এ sign in করুন।</li>
+          <li>MFA/OTP বা CAPTCHA থাকলে site-এ নিজে সম্পন্ন করুন; password, OTP বা CAPTCHA answer এখানে দেবেন না।</li>
+          <li>যে page-এর manual চান, সেটি খুলে লেখা ও content দেখা যাচ্ছে নিশ্চিত করুন।</li>
+          <li>Chrome address bar থেকে ওই page-এর URL কপি করে নিচে দিন, তারপর scan করুন।</li>
+        </ol>
+      </section>
 
       <label for="site-url">ওয়েবসাইটের লিংক</label>
       <input id="site-url" type="url" placeholder="https://example.com" autocomplete="url">
       <button id="scan-site" type="button">সাইট বিশ্লেষণ করে SOP বানান</button>
-      <p class="hint">শুধু একই ডোমেইনের সর্বোচ্চ ১২টি পাবলিক পেজ পড়বে।</p>
+      <p class="hint">একই ডোমেইনের সর্বোচ্চ ১২টি page পড়বে। Target page খোলা থাকলে Chrome-এর বর্তমান session ব্যবহার হবে; site কোনো page block করলে সেটি report হবে।</p>
 
       <label for="request">ম্যানুয়ালের উদ্দেশ্য (ঐচ্ছিক)</label>
       <textarea id="request" rows="2" placeholder="যেমন: রিপোর্ট পেজগুলো কী কাজে লাগে"></textarea>
@@ -43,7 +53,7 @@
         <pre id="result"></pre>
       </section>
 
-      <footer>একবার সব HTTP/HTTPS সাইটে read access অনুমোদন করলে আর tab পাল্টাতে হবে না। Scan শুধু public page পড়ে; login cookie পাঠায় না, button চাপা বা form জমা দেয় না। PDF-এ print dialog থেকে “Save as PDF” বেছে নিন।</footer>
+      <footer>Extension পেজের লেখা পড়ে; password/cookie সংগ্রহ বা app/AI-তে পাঠায় না। Chrome নিজে logged-in site-এ session ব্যবহার করতে পারে। কোনো button চাপা বা form জমা দেওয়া হয় না। PDF-এ print dialog থেকে “Save as PDF” বেছে নিন।</footer>
     </main>
     <script src="popup.js"></script>
   </body>

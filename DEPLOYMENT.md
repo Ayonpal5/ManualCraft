@@ -9,6 +9,12 @@ PUBLIC_DOMAIN=manual.example.com
 API_RATE_LIMIT=60
 ```
 
+For detailed, task-specific manuals, set `AI_PROVIDER`, `AI_API_KEY`, and optionally `AI_MODEL` in the hosting environment or secret manager. Scanned public-page content is sent to that configured provider. Without an AI key, the tool creates a factual guide from page content and visible controls rather than inventing a workflow. Never commit a real API key.
+
+The scanner follows up to 12 readable pages on the starting URL's origin. It rejects login pages and pages without enough real text/UI evidence instead of generating placeholder procedures, and it never clicks controls or submits forms. No crawler can guarantee access to every site's private, CAPTCHA/MFA-protected, or anti-bot content.
+
+For login-required sites, use the Chrome extension after logging in yourself. It reads the browser-rendered pages locally and does not collect or send passwords/cookies or private page content to the hosted API or AI provider. CAPTCHA, MFA, SSO, anti-bot restrictions, and inaccessible pages still require manual handling; the scan reports pages it cannot read.
+
 4. TLS সহ চালু করুন:
 
 ```bash

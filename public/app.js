@@ -14,6 +14,11 @@ generateButton.addEventListener("click", generate);
 
 async function generate() {
   try {
+    workspace.hidden = true;
+    scan = null;
+    manual = null;
+    markdown = "";
+    screenshots = [];
     setBusy(true, "ওয়েবসাইট public পেজ ও structure পড়া হচ্ছে…");
     const response = await fetch("/api/scan", {
       method: "POST",
@@ -35,8 +40,21 @@ async function generate() {
     markdown = build.markdown;
     screenshots = [];
     render();
-    await addAutomaticScreenshots();
-    setStatus(`${scan.pages.length}টি public page থেকে manual তৈরি হয়েছে।`);
+    const screenshotResult = await addAutomaticScreenshots();
+    const unavailableMessage = scan.unavailable.length
+      ? ` ${scan.unavailable.length}টি linked page পড়া যায়নি; details manual-এ আছে।`
+      : "";
+    const manualMessage = build.generationMode === "public-guide"
+      ? `${scan.pages.length}টি page থেকে public guide তৈরি হয়েছে। বিস্তারিত task-specific SOP-এর জন্য AI provider configure করুন.${unavailableMessage}`
+      : `${scan.pages.length}টি public page থেকে manual তৈরি হয়েছে।${unavailableMessage}`;
+    if (screenshotResult.failures.length) {
+      setStatus(
+        `${manualMessage} ${screenshots.length}/${screenshotResult.total}টি screenshot যোগ হয়েছে। প্রথম সমস্যা: ${screenshotResult.failures[0]}`,
+        true
+      );
+    } else {
+      setStatus(`${manualMessage} ${screenshots.length}টি screenshot যোগ হয়েছে।`);
+    }
   } catch (error) {
     setStatus(error.message || "Manual তৈরি করা যায়নি।", true);
   } finally {
@@ -84,10 +102,11 @@ function renderDocument() {
 }
 
 async function addAutomaticScreenshots() {
-  if (!manual?.sections?.length) return;
+  if (!manual?.sections?.length) return { total: 0, failures: [] };
   const targets = manual.sections
-    .map((section) => ({ section, url: section.url || scan?.startUrl }))
+    .map((section) => ({ section, url: section.url }))
     .filter((item) => item.url);
+  const failures = [];
 
   for (let index = 0; index < targets.length; index += 1) {
     const target = targets[index];
@@ -99,7 +118,8 @@ async function addAutomaticScreenshots() {
         body: JSON.stringify({ url: target.url })
       });
       const result = await response.json();
-      if (!response.ok || !result.dataUrl) continue;
+      if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      if (!result.dataUrl) throw new Error("Screenshot data পাওয়া যায়নি।");
       screenshots = screenshots.filter((item) => item.section !== target.section.id);
       screenshots.push({
         section: target.section.id,
@@ -107,10 +127,11 @@ async function addAutomaticScreenshots() {
         dataUrl: result.dataUrl
       });
       renderDocument();
-    } catch {
-      // One unavailable page should not block the rest of the manual.
+    } catch (error) {
+      failures.push(`${target.section.title}: ${error.message || "Screenshot তৈরি হয়নি"}`);
     }
   }
+  return { total: targets.length, failures };
 }
 
 let manualUndo = null;
