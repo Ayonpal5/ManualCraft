@@ -5,8 +5,12 @@
   "description": "Public website manual and SOP generator",
   "main": "server.js",
   "scripts": {
+    "prestart": "npm run package:extension",
+    "predev": "npm run package:extension",
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "build": "npm run check && npm run package:extension",
+    "package:extension": "node scripts/package-extension.js",
     "test": "node --test",
     "check": "node --check server.js && node --check public/app.js && node --check api/index.js && node --check netlify/functions/api.js",
     "production": "NODE_ENV=production node server.js"

@@ -6,8 +6,8 @@ const dns = require("dns").promises;
 const net = require("net");
 const path = require("path");
 const fs = require("fs");
-const { zipSync } = require("fflate");
 const cheerio = require("cheerio");
+const { createExtensionArchive } = require("./scripts/package-extension");
 const PDFDocument = require("pdfkit");
 const {
   Document,
@@ -24,15 +24,6 @@ const PORT = process.env.PORT || 3000;
 const PAGE_LIMIT = 12;
 const MAX_BYTES = 2_000_000;
 const MAX_EXPORT_SCREENSHOTS = 100;
-const EXTENSION_PACKAGE_FILES = [
-  "manifest.json",
-  "popup.html",
-  "popup.css",
-  "popup.js",
-  "preview.html",
-  "preview.css",
-  "preview.js"
-];
 let sharedBrowser = null;
 const scanCache = new Map();
 const screenshotCache = new Map();
@@ -80,11 +71,7 @@ app.use("/api/", apiLimiter);
 
 app.get("/api/extension/download", (_req, res) => {
   try {
-    const files = Object.fromEntries(EXTENSION_PACKAGE_FILES.map((name) => [
-      name,
-      fs.readFileSync(path.join(__dirname, name))
-    ]));
-    const archive = Buffer.from(zipSync(files));
+    const archive = createExtensionArchive(__dirname);
     res.setHeader("Content-Type", "application/zip");
     res.setHeader("Content-Disposition", 'attachment; filename="manualcraft-chrome-extension.zip"');
     res.setHeader("Cache-Control", "no-store");

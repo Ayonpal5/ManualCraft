@@ -3,6 +3,7 @@ const urlInput = document.getElementById("url");
 const purposeInput = document.getElementById("purpose");
 const status = document.getElementById("status");
 const openLoginSiteButton = document.getElementById("open-login-site");
+const downloadExtensionButton = document.getElementById("download-extension");
 const workspace = document.getElementById("workspace");
 const sectionList = document.getElementById("section-list");
 const documentView = document.getElementById("document");
@@ -18,6 +19,30 @@ openLoginSiteButton.addEventListener("click", () => {
   window.open(loginSiteUrl, "_blank", "noopener,noreferrer");
   setStatus("নতুন tab-এ site-এর login/MFA শেষ করুন। তারপর ওই page থেকে ManualCraft Chrome extension খুলে scan করুন।");
 });
+downloadExtensionButton.addEventListener("click", downloadExtension);
+
+async function downloadExtension() {
+  downloadExtensionButton.disabled = true;
+  setStatus("Chrome extension ZIP যাচাই করা হচ্ছে…");
+  try {
+    const response = await fetch("/downloads/manualcraft-chrome-extension.zip");
+    if (!response.ok) throw new Error(`ZIP download ব্যর্থ হয়েছে (HTTP ${response.status})।`);
+    if (!response.headers.get("content-type")?.includes("application/zip")) {
+      throw new Error("সার্ভার valid ZIP পাঠায়নি। পরে আবার চেষ্টা করুন।");
+    }
+    const blob = await response.blob();
+    const bytes = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+    if (bytes.length !== 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+      throw new Error("ডাউনলোড করা ফাইলটি valid ZIP নয়। পরে আবার চেষ্টা করুন।");
+    }
+    downloadBlob(blob, "manualcraft-chrome-extension.zip");
+    setStatus("Chrome extension ZIP download শুরু হয়েছে।");
+  } catch (error) {
+    setStatus(error.message || "Chrome extension ZIP download করা যায়নি।", true);
+  } finally {
+    downloadExtensionButton.disabled = false;
+  }
+}
 
 async function generate() {
   try {
